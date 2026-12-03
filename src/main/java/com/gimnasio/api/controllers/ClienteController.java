@@ -1,5 +1,7 @@
 package com.gimnasio.api.controllers;
 
+import com.gimnasio.api.config.OrdenamientoPermitido;
+import com.gimnasio.api.dto.CambioContrasenaRequest;
 import com.gimnasio.api.dto.ClienteAltaResponse;
 import com.gimnasio.api.dto.ClienteLoginRequest;
 import com.gimnasio.api.dto.ClienteLoginResponse;
@@ -59,6 +61,7 @@ public class ClienteController {
     public ResponseEntity<PaginaResponse<ClienteResponse>> obtenerTodos(
             @RequestParam(required = false) EstadoCliente estado,
             @PageableDefault(size = 20) Pageable pageable) {
+        OrdenamientoPermitido.validar(pageable, OrdenamientoPermitido.CLIENTES);
         return ResponseEntity.ok(clienteService.obtenerTodosConVencimiento(estado, pageable));
     }
 
@@ -95,6 +98,30 @@ public class ClienteController {
         return ResponseEntity.ok(clienteService.cambiarEstado(id, nuevoEstado));
     }
 
+    /**
+     * Cambia la contraseña del socio autenticado. La identidad sale del token ({@link AuthPrincipal}),
+     * nunca del body ni de un parámetro de ruta, y exige la contraseña actual.
+     */
+    @PutMapping("/cambiar-contrasena")
+    public ResponseEntity<ClienteResponse> cambiarContrasena(@Valid @RequestBody CambioContrasenaRequest request,
+                                                             @AuthenticationPrincipal AuthPrincipal principal) {
+        return ResponseEntity.ok(clienteService.cambiarContrasenaPropia(
+                principal.id(),
+                request.getContrasenaActual(),
+                request.getNuevaContrasena()
+        ));
+    }
+
+    /**
+     * Reset administrativo de acceso del socio (solo ADMIN o GERENCIA, ver SecurityConfig):
+     * anula la contraseña, corta sesiones abiertas y emite un nuevo código de activación
+     * de un solo uso para que el socio vuelva a registrarse en /registro.
+     */
+    @PostMapping("/{id}/resetear-acceso")
+    public ResponseEntity<ClienteAltaResponse> resetearAcceso(@PathVariable Integer id) {
+        return ResponseEntity.ok(ClienteAltaResponse.desde(clienteService.resetearAcceso(id)));
+    }
+
     @PostMapping("/registro")
     public ResponseEntity<?> registro(@Valid @RequestBody ClienteRegistroRequest request) {
         clienteService.registrarCredenciales(
@@ -129,11 +156,11 @@ public class ClienteController {
         }
 
         try {
-            Cliente cliente = clienteRefreshTokenService.validar(refreshToken);
-            String nuevoRefreshToken = clienteRefreshTokenService.rotar(refreshToken, cliente);
+            ClienteRefreshTokenService.RotacionCliente rotacion = clienteRefreshTokenService.rotar(refreshToken);
+            Cliente cliente = rotacion.cliente();
             String nuevoAccessToken = jwtService.generarAccessTokenCliente(cliente);
 
-            agregarCookieRefresh(response, nuevoRefreshToken, maxAgeRefreshSegundos());
+            agregarCookieRefresh(response, rotacion.nuevoRefreshToken(), maxAgeRefreshSegundos());
 
             ClienteRefreshResponse cuerpo = new ClienteRefreshResponse(nuevoAccessToken, ClienteResponse.desde(cliente));
             return ResponseEntity.ok(cuerpo);

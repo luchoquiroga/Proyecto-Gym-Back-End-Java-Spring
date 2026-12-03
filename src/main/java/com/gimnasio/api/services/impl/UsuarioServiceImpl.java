@@ -13,6 +13,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 
@@ -22,6 +23,8 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class UsuarioServiceImpl implements UsuarioService {
+
+    private static final int MAX_BYTES_CONTRASENA = 72;
 
     private final UsuarioRepository usuarioRepository;
     private final PasswordEncoder passwordEncoder;
@@ -38,6 +41,7 @@ public class UsuarioServiceImpl implements UsuarioService {
         if (usuario.getContrasena() == null || usuario.getContrasena().trim().isEmpty()) {
             throw new IllegalArgumentException("La contraseña es obligatoria.");
         }
+        validarBytesContrasena(usuario.getContrasena());
         // Es el identificador de login: "juan " y "juan" no pueden ser dos cuentas distintas,
         // y nadie tipea el espacio del final al loguearse.
         usuario.setNombre(usuario.getNombre().trim());
@@ -84,6 +88,7 @@ public class UsuarioServiceImpl implements UsuarioService {
     @Override
     @Transactional
     public Usuario cambiarContrasenaPropia(Integer usuarioId, String contrasenaActual, String nuevaContrasena) {
+        validarBytesContrasena(nuevaContrasena);
         Usuario usuario = buscarPorId(usuarioId);
 
         if (!passwordEncoder.matches(contrasenaActual, usuario.getContrasena())) {
@@ -107,6 +112,7 @@ public class UsuarioServiceImpl implements UsuarioService {
             throw new IllegalArgumentException(
                     "Para cambiar tu propia contraseña usá /cambiar-contrasena, que pide la actual.");
         }
+        validarBytesContrasena(nuevaContrasena);
 
         Usuario usuario = buscarPorId(id);
         return guardarContrasena(usuario, nuevaContrasena);
@@ -151,8 +157,10 @@ public class UsuarioServiceImpl implements UsuarioService {
         return guardado;
     }
 
+    // Con lock: todos sus usos modifican la cuenta y los de contraseña/baja cortan sesiones, que
+    // tienen que serializarse con un /refresh simultáneo (ver UsuarioRepository.findByIdParaActualizar).
     private Usuario buscarPorId(Integer id) {
-        return usuarioRepository.findById(id)
+        return usuarioRepository.findByIdParaActualizar(id)
                 .orElseThrow(() -> new RecursoNoEncontradoException("Usuario no encontrado con ID " + id));
     }
 
@@ -163,6 +171,15 @@ public class UsuarioServiceImpl implements UsuarioService {
         Usuario guardado = usuarioRepository.save(usuario);
         refreshTokenService.revocarTodosDe(usuario.getId());
         return guardado;
+    }
+
+    private void validarBytesContrasena(String contrasena) {
+        // @Size(max = 72) cuenta caracteres UTF-16, por lo que una clave con tildes o 'ñ' puede
+        // tener <= 72 caracteres pero superar los 72 bytes UTF-8 y hacer que BCrypt falle con un
+        // error interno en inglés.
+        if (contrasena != null && contrasena.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES_CONTRASENA) {
+            throw new IllegalArgumentException("La contraseña no puede superar los 72 bytes");
+        }
     }
 
     /**

@@ -2,7 +2,7 @@
 
 Fuente de verdad de quién puede llamar a cada endpoint. Refleja el estado de
 `SecurityConfig.java` + los chequeos de ownership hechos a mano en los
-controllers, al 2026-09-24. Si tocás cualquiera de los dos, actualizá esta
+controllers, al 2026-12-03. Si tocás cualquiera de los dos, actualizá esta
 tabla en el mismo commit.
 
 Roles/principales que existen hoy:
@@ -25,7 +25,7 @@ Roles/principales que existen hoy:
 | PUT | `/{id}/contrasena` | ADMIN | reset administrativo (el ADMIN no sabe la clave anterior). El service lo rechaza contra uno mismo: para la cuenta propia hay que usar `/cambiar-contrasena`, que pide la actual |
 | PATCH | `/{id}/activo` | ADMIN | **la única forma de dar de baja y de reactivar** una cuenta. Desactivar revoca sus sesiones y conserva la fila (si no, se perdería el autor de los pagos que cobró). No permite auto-darse de baja ni dar de baja al último ADMIN activo. 2026-09-16 (Fase 7): reemplaza al `DELETE /{id}`, que no borraba nada |
 
-## `/api/v1/clientes` (staff + el propio cliente en algunos GET)
+## `/api/v1/clientes` (staff + el propio cliente en algunos endpoints)
 
 | Método | Ruta | Quién puede | Notas |
 |---|---|---|---|
@@ -39,6 +39,8 @@ Roles/principales que existen hoy:
 | POST | `` (alta) | ADMIN, GERENCIA | agregado 2026-09-14, antes cualquier autenticado |
 | PUT | `/{id}` | ADMIN, GERENCIA | agregado 2026-09-14, antes cualquier autenticado (un CLIENTE podía editar cualquier registro) |
 | PATCH | `/{id}/estado` | ADMIN, GERENCIA | **inhabilitar a un socio; es la única baja que existe** y nunca borra la fila. 2026-09-16 (Fase 7): solo acepta `INACTIVO`. `ACTIVO` lo determina un pago válido (Fase 6) y `MOROSO` lo calcula el vencimiento, así que fijarlos a mano era pisar un cálculo automático |
+| PUT | `/cambiar-contrasena` | CLIENTE — **solo la propia** | agregado 2026-12-03: identidad tomada del AuthPrincipal y exige la contraseña actual. La regla es hasRole("CLIENTE") antes de PUT /clientes/**: si entrara staff, su id de usuarios pisaría al socio con el mismo número. Corta sesiones previas (V13) y revoca sus refresh tokens |
+| POST | `/{id}/resetear-acceso` | ADMIN, GERENCIA | agregado 2026-12-03: blanquea el acceso al portal de un socio (limpia contraseña, corta access tokens previos vía V13, revoca refresh tokens y genera un nuevo codigoActivacion devuelto en ClienteAltaResponse para que vuelva a pasar por /registro) |
 
 ## `/api/v1/pagos`
 
@@ -94,15 +96,8 @@ Público.
 dos portales vencidos hace más de 7 días, con un índice por `expiracion` (V9).
 Borrar es seguro porque un token sin fila se rechaza ("Refresh token desconocido").
 
-**Un access token sobrevive a la baja de su cuenta.**
-`JwtAuthenticationFilter` no consulta la base, así que quien fue dado de baja
-(o le cambiaron la contraseña) sigue entrando con el token que ya tenía hasta
-que expira: hasta 30 minutos. Lo que sí se cierra de inmediato es la
-renovación, porque se le revocan los refresh tokens y `RefreshTokenService.validar`
-rechaza los de una cuenta inactiva. Aceptado a propósito: validar contra la
-base en cada request es una consulta por request para tapar una ventana de
-media hora. Si alguna vez hace falta cerrarla (una baja por conflicto, por
-ejemplo), la salida es una lista de revocación en memoria, no ir a la base.
+~~**Un access token sobrevive a la baja de su cuenta.**~~ **Cerrado (V11/V12 para staff, V13 para socios, 2026-12-03)**:
+`JwtAuthenticationFilter` consulta por PK `tieneSesionVigente` tanto para `Usuario` (`activo = true` y `sesiones_validas_desde < iat`) como para `Cliente` (`contrasena IS NOT NULL` y `sesiones_validas_desde < iat`), matando en el acto los access tokens previos ante bajas, cambios de clave o reseteos de acceso.
 
 El gap anterior (identidad de `/registro` basada en datos adivinables) se cerró
 el 2026-09-14, ver Historial.

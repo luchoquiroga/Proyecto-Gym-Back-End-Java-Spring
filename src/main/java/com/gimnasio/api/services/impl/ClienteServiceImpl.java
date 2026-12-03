@@ -10,6 +10,7 @@ import com.gimnasio.api.models.Pago;
 import com.gimnasio.api.models.enums.EstadoCliente;
 import com.gimnasio.api.repositories.ClienteRepository;
 import com.gimnasio.api.repositories.PagoRepository;
+import com.gimnasio.api.security.ClienteRefreshTokenService;
 import com.gimnasio.api.services.ClienteService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -18,7 +19,9 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -38,10 +41,12 @@ public class ClienteServiceImpl implements ClienteService {
     // Ya normalizado, o sea sin puntos ni guiones. Un DNI argentino tiene 7 u 8 dígitos;
     // seis es el piso que deja pasar documentos extranjeros cortos sin aceptar un typo.
     private static final int LARGO_MINIMO_DOCUMENTO = 6;
+    private static final int MAX_BYTES_CONTRASENA = 72;
 
     private final ClienteRepository clienteRepository;
     private final PagoRepository pagoRepository;
     private final PasswordEncoder passwordEncoder;
+    private final ClienteRefreshTokenService clienteRefreshTokenService;
 
 
     // Privado: dejó de estar en la interfaz al sacarse el último consumidor externo.
@@ -51,11 +56,30 @@ public class ClienteServiceImpl implements ClienteService {
                 .orElseThrow(() -> new RecursoNoEncontradoException("Cliente no encontrado con id: " + id));
     }
 
+    // Con la fila del socio bloqueada, para que un /refresh simultáneo no inserte un token que
+    // revocarTodosDe no llegue a ver (ver ClienteRefreshTokenService.rotar).
+    private Cliente obtenerParaCortarSesiones(Integer id) {
+        return clienteRepository.findByIdParaActualizar(id)
+                .orElseThrow(() -> new RecursoNoEncontradoException("Cliente no encontrado con id: " + id));
+    }
+
 
     @Override
     @Transactional
     public Cliente crear(ClienteRequest request) {
+        boolean tieneContrasena = request.getContrasena() != null && !request.getContrasena().isBlank();
         String email = normalizarEmail(request.getEmail());
+
+        if (tieneContrasena && email == null) {
+            // Con contraseña no se genera código de activación, y sin email tampoco puede
+            // iniciar sesión: el socio quedaría con cuenta creada pero permanentemente bloqueada.
+            throw new IllegalArgumentException(
+                    "No se puede asignar una contraseña sin indicar un email para el cliente.");
+        }
+        if (tieneContrasena) {
+            validarBytesContrasena(request.getContrasena());
+        }
+
         if (email != null && clienteRepository.findByEmailIgnoreCase(email).isPresent()) {
             throw new IllegalArgumentException("Ya existe un cliente registrado con el email: " + email);
         }
@@ -79,7 +103,7 @@ public class ClienteServiceImpl implements ClienteService {
         // siquiera tiene esos campos: no hay nada que pisar.
         cliente.setEstado(EstadoCliente.INACTIVO);
 
-        if (request.getContrasena() != null && !request.getContrasena().isBlank()) {
+        if (tieneContrasena) {
             cliente.setContrasena(passwordEncoder.encode(request.getContrasena()));
         } else {
             // Sin credenciales todavía: el cliente las va a completar él mismo en
@@ -152,6 +176,7 @@ public class ClienteServiceImpl implements ClienteService {
     @Override
     @Transactional
     public Cliente registrarCredenciales(String codigoActivacion, String email, String contrasena) {
+        validarBytesContrasena(contrasena);
         // El código se genera en mayúsculas, pero el socio lo tipea como le sale.
         String codigo = codigoActivacion.trim().toUpperCase(Locale.ROOT);
         String emailNormalizado = normalizarEmail(email);
@@ -177,6 +202,38 @@ public class ClienteServiceImpl implements ClienteService {
         // De un solo uso: una vez canjeado no debe volver a servir para reclamar la cuenta.
         cliente.setCodigoActivacion(null);
         return clienteRepository.save(cliente);
+    }
+
+    @Override
+    @Transactional
+    public ClienteResponse cambiarContrasenaPropia(Integer clienteId, String contrasenaActual, String nuevaContrasena) {
+        validarBytesContrasena(nuevaContrasena);
+        Cliente cliente = obtenerParaCortarSesiones(clienteId);
+
+        if (cliente.getContrasena() == null || !passwordEncoder.matches(contrasenaActual, cliente.getContrasena())) {
+            throw new IllegalArgumentException("La contraseña actual no es correcta.");
+        }
+        if (passwordEncoder.matches(nuevaContrasena, cliente.getContrasena())) {
+            throw new IllegalArgumentException("La nueva contraseña tiene que ser distinta de la actual.");
+        }
+
+        cliente.setContrasena(passwordEncoder.encode(nuevaContrasena));
+        cliente.setSesionesValidasDesde(Instant.now());
+        Cliente guardado = clienteRepository.save(cliente);
+        clienteRefreshTokenService.revocarTodosDe(clienteId);
+        return ClienteResponse.desde(guardado, ultimoPago(guardado.getId()));
+    }
+
+    @Override
+    @Transactional
+    public Cliente resetearAcceso(Integer id) {
+        Cliente cliente = obtenerParaCortarSesiones(id);
+        cliente.setContrasena(null);
+        cliente.setCodigoActivacion(generarCodigoActivacionUnico());
+        cliente.setSesionesValidasDesde(Instant.now());
+        Cliente guardado = clienteRepository.save(cliente);
+        clienteRefreshTokenService.revocarTodosDe(id);
+        return guardado;
     }
 
     /**
@@ -249,22 +306,7 @@ public class ClienteServiceImpl implements ClienteService {
                 ? clienteRepository.findAll(pageable)
                 : clienteRepository.findByEstado(estado, pageable);
 
-        // Una sola consulta trae el último pago de CADA cliente (no solo los de esta
-        // página: PagoRepository no tiene un método acotado a un subconjunto de ids), y de
-        // acá arriba resolvemos todas las fechas de vencimiento con un Map en memoria en
-        // vez de consultar pago por pago dentro del map de abajo (eso sería un N+1 contra
-        // la tabla de pagos). Sigue siendo UNA sola consulta a pagos sin importar el
-        // tamaño de página pedido.
-        // La consulta devuelve TODOS los pagos empatados en la fecha máxima de cada cliente,
-        // así que un socio con dos pagos que vencen el mismo día (por ejemplo dos pases
-        // diarios comprados la misma fecha) aparece dos veces. Sin función de merge,
-        // Collectors.toMap tira IllegalStateException por clave duplicada; como la fecha
-        // empatada es la misma, quedarse con cualquiera de las dos es correcto.
-        Map<Integer, Pago> ultimoPagoPorCliente = pagoRepository.findUltimoPagoPorCadaCliente().stream()
-                .collect(Collectors.toMap(
-                        pago -> pago.getCliente().getId(),
-                        pago -> pago,
-                        (unPago, otroEmpatado) -> unPago));
+        Map<Integer, Pago> ultimoPagoPorCliente = mapearUltimosPagos(paginaClientes.getContent());
 
         return PaginaResponse.desde(paginaClientes,
                 cliente -> ClienteResponse.desde(cliente, ultimoPagoPorCliente.get(cliente.getId())));
@@ -280,19 +322,45 @@ public class ClienteServiceImpl implements ClienteService {
     @Override
     @Transactional(readOnly = true)
     public List<ClienteResponse> buscarPorNombreConVencimiento(String nombre) {
-        // Vacío, el LIKE '%%' trae a TODOS los socios sin paginar, con una consulta de pagos
-        // por cada uno. Para listar todo está GET /clientes, que pagina.
+        // Vacío, el LIKE '%%' trae a TODOS los socios sin paginar. Para listar todo está
+        // GET /clientes, que pagina.
         if (nombre == null || nombre.isBlank()) {
             throw new IllegalArgumentException("Escribí al menos una letra del nombre para buscar.");
         }
-        return clienteRepository.findByNombreContainingIgnoreCase(nombre.trim()).stream()
-                .map(cliente -> ClienteResponse.desde(cliente, ultimoPago(cliente.getId())))
+        List<Cliente> encontrados = clienteRepository.findByNombreContainingIgnoreCase(nombre.trim());
+        Map<Integer, Pago> ultimoPagoPorCliente = mapearUltimosPagos(encontrados);
+        return encontrados.stream()
+                .map(cliente -> ClienteResponse.desde(cliente, ultimoPagoPorCliente.get(cliente.getId())))
                 .toList();
     }
 
+    private Map<Integer, Pago> mapearUltimosPagos(List<Cliente> clientes) {
+        if (clientes.isEmpty()) {
+            return Map.of();
+        }
+        List<Integer> ids = clientes.stream().map(Cliente::getId).toList();
+        // Una sola consulta trae el último pago de los socios pedidos (con su plan vía JOIN FETCH),
+        // evitando tanto el N+1 por socio como leer los pagos del padrón entero para una sola página.
+        // Si un socio tiene dos pagos empatados en su fecha máxima (por ejemplo dos pases diarios
+        // comprados el mismo día), la consulta devuelve ambos: el merge evita IllegalStateException.
+        return pagoRepository.findUltimoPagoPorClientes(ids).stream()
+                .collect(Collectors.toMap(
+                        pago -> pago.getCliente().getId(),
+                        pago -> pago,
+                        (unPago, otroEmpatado) -> unPago));
+    }
+
+    private void validarBytesContrasena(String contrasena) {
+        // @Size(max = 72) cuenta caracteres UTF-16, por lo que una clave con tildes o 'ñ' puede
+        // tener <= 72 caracteres pero superar los 72 bytes UTF-8 y hacer que BCrypt falle con un
+        // error interno en inglés.
+        if (contrasena != null && contrasena.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES_CONTRASENA) {
+            throw new IllegalArgumentException("La contraseña no puede superar los 72 bytes");
+        }
+    }
+
     // Último pago de UN solo cliente, del que salen su fecha de vencimiento y su plan
-    // vigente: acá no hace falta traer la tabla entera con findUltimoPagoPorCadaCliente(),
-    // alcanza con la última fila de ese socio.
+    // vigente: para lecturas o ediciones puntuales alcanza con la última fila de ese socio.
     private Pago ultimoPago(Integer clienteId) {
         return pagoRepository.findTopByClienteIdAndAnuladoFalseOrderByFechaVencimientoDesc(clienteId)
                 .orElse(null);

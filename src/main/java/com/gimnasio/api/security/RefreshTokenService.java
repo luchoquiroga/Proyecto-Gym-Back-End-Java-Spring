@@ -3,6 +3,7 @@ package com.gimnasio.api.security;
 import com.gimnasio.api.models.RefreshToken;
 import com.gimnasio.api.models.Usuario;
 import com.gimnasio.api.repositories.RefreshTokenRepository;
+import com.gimnasio.api.repositories.UsuarioRepository;
 import io.jsonwebtoken.JwtException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -21,7 +22,11 @@ import java.util.Optional;
 public class RefreshTokenService {
 
     private final RefreshTokenRepository refreshTokenRepository;
+    private final UsuarioRepository usuarioRepository;
     private final JwtService jwtService;
+
+    public record RotacionUsuario(Usuario usuario, String nuevoRefreshToken) {
+    }
 
     @Transactional
     public String crear(Usuario usuario) {
@@ -68,12 +73,36 @@ public class RefreshTokenService {
     }
 
     /**
-     * Revoca el refresh token actual y emite uno nuevo para el mismo usuario.
+     * Valida y consume en una sola operación el refresh token actual, emitiendo uno nuevo.
+     * Separar validación y revocación dejaba una ventana (TOCTOU) en la que dos pedidos
+     * simultáneos veían {@code revocado = false} y obtenían dos tokens nuevos.
      */
     @Transactional
-    public String rotar(String tokenActual, Usuario usuario) {
-        revocar(tokenActual);
-        return crear(usuario);
+    public RotacionUsuario rotar(String tokenActual) {
+        if (!jwtService.esRefreshToken(tokenActual)) {
+            throw new JwtException("El token no es un refresh token válido");
+        }
+
+        String jti = jwtService.extraerJti(tokenActual);
+        RefreshToken registro = refreshTokenRepository.findByJti(jti)
+                .orElseThrow(() -> new JwtException("Refresh token desconocido"));
+
+        // Primero la fila del dueño y después la del token: el corte de sesiones toma los locks
+        // en ese mismo orden, así que nunca se traban entre sí. Si el corte ganó, cuando este
+        // pedido sigue el token ya está revocado y revocarSiVigente devuelve 0.
+        Usuario usuario = usuarioRepository.findByIdParaActualizar(registro.getUsuario().getId())
+                .orElseThrow(() -> new JwtException("Refresh token desconocido"));
+        if (!usuario.isActivo()) {
+            throw new JwtException("La cuenta está dada de baja");
+        }
+
+        int actualizadas = refreshTokenRepository.revocarSiVigente(jti, Instant.now());
+        if (actualizadas != 1) {
+            throw new JwtException("Refresh token expirado o revocado");
+        }
+
+        String nuevoToken = crear(usuario);
+        return new RotacionUsuario(usuario, nuevoToken);
     }
 
     /**

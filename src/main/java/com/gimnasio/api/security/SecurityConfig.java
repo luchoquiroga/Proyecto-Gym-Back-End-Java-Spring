@@ -98,9 +98,6 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/clientes", "/api/v1/clientes/buscar")
                                 .hasAnyRole("ADMIN", "GERENCIA")
                         // Solo ADMIN: GERENCIA opera socios y cobra, pero no ve datos monetarios;
-                        // el listado y la búsqueda de pagos quedan reservados a ADMIN (el propio
-                        // Cliente puede ver SUS pagos vía GET /{id} y /cliente/{clienteId}, que
-                        // resuelve el controller con un chequeo de ownership, no una regla acá)
                         // TODA lectura de pagos es de ADMIN, incluidos el detalle y los pagos de un
                         // socio puntual. Hasta la Fase 7 esos dos los resolvía un chequeo de
                         // ownership en el controller que dejaba pasar al CLIENTE dueño; se cerró
@@ -121,6 +118,17 @@ public class SecurityConfig {
                         // no debe poder crear, modificar ni cambiar el estado de ningún registro,
                         // ni siquiera el propio, vía estos endpoints)
                         .requestMatchers(HttpMethod.POST, "/api/v1/clientes").hasAnyRole("ADMIN", "GERENCIA")
+                        // Reset administrativo de acceso del socio: tiene que declararse explícito
+                        // porque POST /api/v1/clientes es ruta exacta; sin esto caería bajo
+                        // .anyRequest().authenticated() y un CLIENTE podría resetear a otro socio.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/clientes/*/resetear-acceso")
+                                .hasAnyRole("ADMIN", "GERENCIA")
+                        // Cambio de la contraseña PROPIA del socio: DEBE ser solo CLIENTE e ir ANTES
+                        // del comodín PUT /api/v1/clientes/** (que permite ADMIN/GERENCIA). Como
+                        // toma la identidad de principal.id(), si entrara un ADMIN/GERENCIA ese id
+                        // pertenece a `usuarios` y pisaría al socio con ese mismo id (colisión de PK).
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/clientes/cambiar-contrasena")
+                                .hasRole("CLIENTE")
                         .requestMatchers(HttpMethod.PUT, "/api/v1/clientes/**").hasAnyRole("ADMIN", "GERENCIA")
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/clientes/**").hasAnyRole("ADMIN", "GERENCIA")
                         // ADMIN o GERENCIA: operación diaria (clientes, pagos, consulta de planes)

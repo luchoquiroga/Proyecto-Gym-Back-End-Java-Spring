@@ -3,6 +3,7 @@ package com.gimnasio.api.security;
 import com.gimnasio.api.models.Cliente;
 import com.gimnasio.api.models.ClienteRefreshToken;
 import com.gimnasio.api.repositories.ClienteRefreshTokenRepository;
+import com.gimnasio.api.repositories.ClienteRepository;
 import io.jsonwebtoken.JwtException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -20,7 +21,11 @@ import java.util.Optional;
 public class ClienteRefreshTokenService {
 
     private final ClienteRefreshTokenRepository clienteRefreshTokenRepository;
+    private final ClienteRepository clienteRepository;
     private final JwtService jwtService;
+
+    public record RotacionCliente(Cliente cliente, String nuevoRefreshToken) {
+    }
 
     @Transactional
     public String crear(Cliente cliente) {
@@ -54,10 +59,43 @@ public class ClienteRefreshTokenService {
         return registro.getCliente();
     }
 
+    /**
+     * Valida y consume en una sola operación el refresh token actual del socio, emitiendo uno
+     * nuevo (igual que {@link RefreshTokenService#rotar(String)}).
+     */
     @Transactional
-    public String rotar(String tokenActual, Cliente cliente) {
-        revocar(tokenActual);
-        return crear(cliente);
+    public RotacionCliente rotar(String tokenActual) {
+        if (!jwtService.esRefreshToken(tokenActual)) {
+            throw new JwtException("El token no es un refresh token válido");
+        }
+
+        String jti = jwtService.extraerJti(tokenActual);
+        ClienteRefreshToken registro = clienteRefreshTokenRepository.findByJti(jti)
+                .orElseThrow(() -> new JwtException("Refresh token desconocido"));
+
+        // Mismo orden de locks que el corte de sesiones (socio y después token): ver
+        // RefreshTokenService.rotar.
+        Cliente cliente = clienteRepository.findByIdParaActualizar(registro.getCliente().getId())
+                .orElseThrow(() -> new JwtException("Refresh token desconocido"));
+
+        int actualizadas = clienteRefreshTokenRepository.revocarSiVigente(jti, Instant.now());
+        if (actualizadas != 1) {
+            throw new JwtException("Refresh token expirado o revocado");
+        }
+
+        String nuevoToken = crear(cliente);
+        return new RotacionCliente(cliente, nuevoToken);
+    }
+
+    /**
+     * Cierra todas las sesiones abiertas de un socio. Se usa ante un cambio de contraseña o
+     * un reset administrativo de acceso (espejo de {@link RefreshTokenService#revocarTodosDe}).
+     */
+    @Transactional
+    public void revocarTodosDe(Integer clienteId) {
+        var vigentes = clienteRefreshTokenRepository.findByClienteIdAndRevocadoFalse(clienteId);
+        vigentes.forEach(crt -> crt.setRevocado(true));
+        clienteRefreshTokenRepository.saveAll(vigentes);
     }
 
     @Transactional

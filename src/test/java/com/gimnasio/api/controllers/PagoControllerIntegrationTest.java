@@ -685,4 +685,36 @@ class PagoControllerIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.mensaje").value("No se puede ordenar por 'noExiste'"));
     }
+
+    @Test
+    @DisplayName("El listado de pagos permite ordenar por cliente.apellido y cliente.nombre")
+    void listarPagos_conSortPorNombreYApellidoDeCliente_deberiaDevolver200() throws Exception {
+        crearClienteConPago("Zoe", "Alvarez", "555-PS1", null, null);
+        crearClienteConPago("Ana", "Zarza", "555-PS2", null, null);
+        String tokenAdmin = loguearComoAdmin();
+
+        mockMvc.perform(get("/api/v1/pagos").param("sort", "cliente.apellido,asc")
+                        .header("Authorization", "Bearer " + tokenAdmin))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/pagos").param("sort", "cliente.nombre,asc")
+                        .header("Authorization", "Bearer " + tokenAdmin))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("Ordenar pagos por un campo real de la entidad pero fuera de la lista blanca devuelve 400")
+    void listarPagos_conSortPorCampoNoPermitido_deberiaDevolver400() throws Exception {
+        String tokenAdmin = loguearComoAdmin();
+
+        mockMvc.perform(get("/api/v1/pagos").param("sort", "registradoPor.contrasena,asc")
+                        .header("Authorization", "Bearer " + tokenAdmin))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensaje").value("No se puede ordenar por 'registradoPor.contrasena'"));
+
+        mockMvc.perform(get("/api/v1/pagos").param("sort", "motivoAnulacion,asc")
+                        .header("Authorization", "Bearer " + tokenAdmin))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensaje").value("No se puede ordenar por 'motivoAnulacion'"));
+    }
 }

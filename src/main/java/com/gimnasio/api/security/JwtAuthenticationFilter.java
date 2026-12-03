@@ -1,5 +1,6 @@
 package com.gimnasio.api.security;
 
+import com.gimnasio.api.repositories.ClienteRepository;
 import com.gimnasio.api.repositories.UsuarioRepository;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
@@ -35,6 +36,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
     private final UsuarioRepository usuarioRepository;
+    private final ClienteRepository clienteRepository;
 
     @Override
     protected void doFilterInternal(@NonNull HttpServletRequest request,
@@ -56,7 +58,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         try {
             Claims claims = jwtService.validarYObtenerClaims(token);
             // Un refresh token bien firmado no sirve como access token: se trata como inválido.
-            if (jwtService.esRefreshToken(token)) {
+            if (jwtService.esRefreshToken(claims)) {
                 throw new JwtException("Se usó un refresh token como access token");
             }
 
@@ -65,14 +67,18 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             Integer id = claims.get("id", Integer.class);
 
             // El JWT no se puede revocar: sin esto, un empleado dado de baja seguía operando
-            // con su access token hasta que vencía (hasta 30 min), y al reactivarlo sus tokens
-            // viejos revivían; lo mismo un token robado tras un reset de contraseña. Los socios
-            // no tienen baja de cuenta: no pagan esta consulta. `iat` tiene precisión de
-            // segundos, así que un token emitido en el mismo segundo del corte también cae:
-            // ante la duda, del lado seguro.
-            if (!JwtService.ROL_CLIENTE.equals(rol)
-                    && (claims.getIssuedAt() == null
-                        || !usuarioRepository.tieneSesionVigente(id, claims.getIssuedAt().toInstant()))) {
+            // con su access token hasta que vencía (hasta 30 min), y tanto en staff como en
+            // socios un token robado sobrevivía a un cambio o reset de contraseña. `iat` tiene
+            // precisión de segundos, así que un token emitido en el mismo segundo del corte
+            // también cae: ante la duda, del lado seguro.
+            if (claims.getIssuedAt() == null) {
+                throw new JwtException("El token no tiene fecha de emisión");
+            }
+            if (JwtService.ROL_CLIENTE.equals(rol)) {
+                if (!clienteRepository.tieneSesionVigente(id, claims.getIssuedAt().toInstant())) {
+                    throw new JwtException("La sesión del socio ya no es vigente");
+                }
+            } else if (!usuarioRepository.tieneSesionVigente(id, claims.getIssuedAt().toInstant())) {
                 throw new JwtException("La cuenta de staff está dada de baja o el token es anterior al último corte de sesiones");
             }
 

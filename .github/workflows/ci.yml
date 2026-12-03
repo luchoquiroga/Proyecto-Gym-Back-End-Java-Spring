@@ -1,0 +1,58 @@
+# Integración continua: levanta Postgres 18 real, crea el rol de menor privilegio (V10)
+# y corre toda la suite de tests (unitarios + integración con Flyway y RLS).
+name: CI
+
+on:
+  # Las ramas de feature se prueban en su PR; el push solo dispara en master (lo que llega
+  # tras el merge). Sin el filtro, cada push a una rama con PR abierto corría el CI dos veces.
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: gimnasio_test
+          POSTGRES_USER: gimnasio_app
+          POSTGRES_PASSWORD: gimnasio_local_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U gimnasio_app -d gimnasio_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # V10__usuario_de_la_app_con_permisos_minimos.sql hace GRANT a gimnasio_runtime y
+      # PermisosDeLaBaseIntegrationTest se conecta con él para verificar sus permisos reales.
+      - name: Crear rol gimnasio_runtime en la base de tests
+        run: |
+          docker exec "${{ job.services.postgres.id }}" \
+            psql -U gimnasio_app -d gimnasio_test \
+            -c "CREATE ROLE gimnasio_runtime LOGIN PASSWORD 'gimnasio_runtime_dev' BYPASSRLS NOINHERIT;"
+
+      - name: Ejecutar tests
+        run: chmod +x mvnw && ./mvnw test -B

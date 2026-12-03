@@ -9,11 +9,10 @@ import java.time.LocalDate;
 /**
  * Datos de un pago seguros para exponer en respuestas de lectura.
  *
- * A propósito NO incluye {@code registradoPor} (el usuario de staff que cobró): tanto
- * GET /pagos/{id} como GET /pagos/cliente/{clienteId} los puede leer el propio CLIENTE
- * dueño del pago, y no hay motivo para contarle a un socio qué empleado lo atendió. Es
- * un dato de auditoría interno (ver {@link Pago#getRegistradoPor()}), no de negocio: se
- * consulta directo contra la base cuando haga falta, no por este DTO.
+ * A propósito NO incluye {@code registradoPor} (el usuario de staff que cobró): aunque
+ * desde la Fase 7 toda lectura de pagos es exclusiva de ADMIN, quién registró la operación
+ * es un dato interno de auditoría (ver {@link Pago#getRegistradoPor()}) que se consulta en
+ * la base cuando hace falta, no por este DTO de pantalla.
  */
 public record PagoResponse(
         Integer id,

@@ -95,4 +95,17 @@ public interface ClienteService {
      * @return la lista de coincidencias (vacía si no hay ninguna) como {@link ClienteResponse}.
      */
     List<ClienteResponse> buscarPorNombreConVencimiento(String nombre);
+
+    /**
+     * Cambia la contraseña propia de un socio autenticado, validando la actual,
+     * actualizando el corte de sesiones y revocando todos sus refresh tokens vigentes.
+     */
+    ClienteResponse cambiarContrasenaPropia(Integer clienteId, String contrasenaActual, String nuevaContrasena);
+
+    /**
+     * Resetea el acceso web de un socio: anula la contraseña, genera un nuevo código de
+     * activación de un solo uso, corta sus sesiones previas y revoca sus refresh tokens,
+     * conservando el email actual en el padrón.
+     */
+    Cliente resetearAcceso(Integer id);
 }

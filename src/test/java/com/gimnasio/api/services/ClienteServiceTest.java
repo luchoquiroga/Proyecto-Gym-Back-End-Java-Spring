@@ -10,6 +10,7 @@ import com.gimnasio.api.models.Plan;
 import com.gimnasio.api.models.enums.EstadoCliente;
 import com.gimnasio.api.repositories.ClienteRepository;
 import com.gimnasio.api.repositories.PagoRepository;
+import com.gimnasio.api.security.ClienteRefreshTokenService;
 import com.gimnasio.api.services.impl.ClienteServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -41,6 +42,9 @@ class ClienteServiceTest {
     @Mock
     private PagoRepository pagoRepository;
 
+    @Mock
+    private ClienteRefreshTokenService clienteRefreshTokenService;
+
     // Se usa una instancia real (no un mock) por el mismo motivo que en UsuarioServiceTest:
     // el hashing no es determinístico en su salida, mockearlo no aportaría nada.
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
@@ -51,7 +55,8 @@ class ClienteServiceTest {
 
     @BeforeEach
     void setUp() {
-        clienteService = new ClienteServiceImpl(clienteRepository, pagoRepository, passwordEncoder);
+        clienteService = new ClienteServiceImpl(
+                clienteRepository, pagoRepository, passwordEncoder, clienteRefreshTokenService);
         clientePrueba = new Cliente(1, "Carlos", "Gómez", "123456789", "123456789", null, null, EstadoCliente.INACTIVO, null);
     }
 
@@ -121,6 +126,45 @@ class ClienteServiceTest {
 
         assertNotEquals("claveEnTextoPlano", resultado.getContrasena());
         assertTrue(passwordEncoder.matches("claveEnTextoPlano", resultado.getContrasena()));
+    }
+
+    @Test
+    @DisplayName("Crear con contraseña pero sin email debe rechazarse para no dejar una cuenta bloqueada")
+    void crear_conContrasenaSinEmail_deberiaLanzarExcepcion() {
+        ClienteRequest sinEmail = new ClienteRequest("Carlos", "Gómez", "123456789", "123456789", null, "clave12345");
+        ClienteRequest emailEnBlanco = new ClienteRequest("Carlos", "Gómez", "123456789", "123456789", "   ", "clave12345");
+
+        assertThrows(IllegalArgumentException.class, () -> clienteService.crear(sinEmail));
+        assertThrows(IllegalArgumentException.class, () -> clienteService.crear(emailEnBlanco));
+        verify(clienteRepository, never()).save(any(Cliente.class));
+    }
+
+    @Test
+    @DisplayName("Crear con contraseña multibyte que supera 72 bytes UTF-8 debe rechazarse antes de BCrypt")
+    void crear_conContrasenaMayorA72BytesUtf8_deberiaLanzarExcepcion() {
+        // 40 caracteres UTF-16 (pasa @Size(max = 72)), pero 80 bytes en UTF-8.
+        ClienteRequest nuevo = new ClienteRequest(
+                "Carlos", "Gómez", "123456789", "123456789", "carlos@mail.com", "ñ".repeat(40));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                clienteService.crear(nuevo));
+
+        assertEquals("La contraseña no puede superar los 72 bytes", ex.getMessage());
+        verify(clienteRepository, never()).save(any(Cliente.class));
+    }
+
+    @Test
+    @DisplayName("Crear con contraseña multibyte de exactamente 72 bytes UTF-8 debe aceptarse")
+    void crear_conContrasenaExactamente72BytesUtf8_deberiaPermitirla() {
+        String clave72Bytes = "ñ".repeat(36);
+        when(clienteRepository.findByEmailIgnoreCase("carlos@mail.com")).thenReturn(Optional.empty());
+        when(clienteRepository.save(any(Cliente.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ClienteRequest nuevo = new ClienteRequest(
+                "Carlos", "Gómez", "123456789", "123456789", "carlos@mail.com", clave72Bytes);
+        Cliente resultado = clienteService.crear(nuevo);
+
+        assertTrue(passwordEncoder.matches(clave72Bytes, resultado.getContrasena()));
     }
 
     @Test
@@ -262,6 +306,16 @@ class ClienteServiceTest {
     }
 
     @Test
+    @DisplayName("registrarCredenciales debe rechazar contraseñas de más de 72 bytes UTF-8")
+    void registrarCredenciales_conContrasenaMayorA72BytesUtf8_deberiaLanzarExcepcion() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                clienteService.registrarCredenciales("ABCD1234", "carlos@mail.com", "ñ".repeat(40)));
+
+        assertEquals("La contraseña no puede superar los 72 bytes", ex.getMessage());
+        verify(clienteRepository, never()).save(any(Cliente.class));
+    }
+
+    @Test
     @DisplayName("autenticar con email y contraseña correctos debe retornar true")
     void autenticar_conCredencialesCorrectas_deberiaRetornarTrue() {
         clientePrueba.setEmail("carlos@mail.com");
@@ -349,7 +403,7 @@ class ClienteServiceTest {
         pagoOtroCliente.setFechaVencimiento(fechaOtroCliente);
         pagoOtroCliente.setPlan(new Plan(8, "Pase Diario", new BigDecimal("1000"), 1));
 
-        when(pagoRepository.findUltimoPagoPorCadaCliente())
+        when(pagoRepository.findUltimoPagoPorClientes(List.of(1, 2)))
                 .thenReturn(List.of(pagoClientePrueba, pagoOtroCliente));
 
         List<ClienteResponse> resultado = clienteService.obtenerTodosConVencimiento(null, pageable).contenido();
@@ -366,7 +420,7 @@ class ClienteServiceTest {
     @Test
     @DisplayName("Un socio con dos pagos que vencen el mismo día no debe romper el listado")
     void obtenerTodosConVencimiento_conPagosEmpatadosEnLaMismaFecha_noDeberiaFallar() {
-        // findUltimoPagoPorCadaCliente() devuelve todos los pagos empatados en la fecha
+        // findUltimoPagoPorClientes() devuelve todos los pagos empatados en la fecha
         // máxima, así que un socio que compró dos pases el mismo día aparece dos veces.
         // Sin función de merge en el toMap, el listado completo devolvía 500.
         Pageable pageable = PageRequest.of(0, 20);
@@ -384,7 +438,7 @@ class ClienteServiceTest {
         segundoPago.setFechaVencimiento(mismaFecha);
         segundoPago.setPlan(new Plan(8, "Pase Diario", new BigDecimal("1000"), 1));
 
-        when(pagoRepository.findUltimoPagoPorCadaCliente()).thenReturn(List.of(primerPago, segundoPago));
+        when(pagoRepository.findUltimoPagoPorClientes(List.of(1))).thenReturn(List.of(primerPago, segundoPago));
 
         PaginaResponse<ClienteResponse> resultado = clienteService.obtenerTodosConVencimiento(null, pageable);
 
@@ -398,7 +452,7 @@ class ClienteServiceTest {
         Pageable pageable = PageRequest.of(0, 20);
         when(clienteRepository.findAll(pageable))
                 .thenReturn(new PageImpl<>(List.of(clientePrueba), pageable, 1));
-        when(pagoRepository.findUltimoPagoPorCadaCliente()).thenReturn(List.of());
+        when(pagoRepository.findUltimoPagoPorClientes(List.of(1))).thenReturn(List.of());
 
         PaginaResponse<ClienteResponse> resultado = clienteService.obtenerTodosConVencimiento(null, pageable);
 
@@ -409,20 +463,34 @@ class ClienteServiceTest {
     }
 
     @Test
-    @DisplayName("buscarPorNombreConVencimiento debe devolver una lista vacía si no hay coincidencias, sin lanzar excepción")
+    @DisplayName("obtenerTodosConVencimiento con página vacía no debe consultar la tabla de pagos")
+    void obtenerTodosConVencimiento_conPaginaVacia_noDeberiaConsultarPagos() {
+        Pageable pageable = PageRequest.of(0, 20);
+        when(clienteRepository.findAll(pageable))
+                .thenReturn(new PageImpl<>(List.of(), pageable, 0));
+
+        PaginaResponse<ClienteResponse> resultado = clienteService.obtenerTodosConVencimiento(null, pageable);
+
+        assertTrue(resultado.contenido().isEmpty());
+        verifyNoInteractions(pagoRepository);
+    }
+
+    @Test
+    @DisplayName("buscarPorNombreConVencimiento debe devolver una lista vacía si no hay coincidencias, sin consultar pagos")
     void buscarPorNombreConVencimiento_sinCoincidencias_deberiaDevolverListaVacia() {
         when(clienteRepository.findByNombreContainingIgnoreCase("Nadie")).thenReturn(List.of());
 
         List<ClienteResponse> resultado = clienteService.buscarPorNombreConVencimiento("Nadie");
 
         assertTrue(resultado.isEmpty());
+        verifyNoInteractions(pagoRepository);
     }
 
     @Test
     @DisplayName("buscarPorNombreConVencimiento con coincidencia debe devolver una lista con ese cliente")
     void buscarPorNombreConVencimiento_conCoincidencia_deberiaDevolverListaConElCliente() {
         when(clienteRepository.findByNombreContainingIgnoreCase("Carlos")).thenReturn(List.of(clientePrueba));
-        when(pagoRepository.findTopByClienteIdAndAnuladoFalseOrderByFechaVencimientoDesc(1)).thenReturn(Optional.empty());
+        when(pagoRepository.findUltimoPagoPorClientes(List.of(1))).thenReturn(List.of());
 
         List<ClienteResponse> resultado = clienteService.buscarPorNombreConVencimiento("Carlos");
 
@@ -431,18 +499,106 @@ class ClienteServiceTest {
     }
 
     @Test
-    @DisplayName("buscarPorNombreConVencimiento debe devolver todas las coincidencias parciales")
+    @DisplayName("buscarPorNombreConVencimiento debe devolver todas las coincidencias parciales en una sola consulta a pagos")
     void buscarPorNombreConVencimiento_conVariasCoincidencias_deberiaDevolverlasTodas() {
         // La búsqueda es por coincidencia parcial, así que un fragmento como "car" tiene
-        // que traer a todos los socios que lo contengan, no exigir el nombre completo.
+        // que traer a todos los socios que lo contengan y resolver sus vencimientos sin N+1.
         Cliente otroCarlos = new Cliente(2, "Carla", "Gomez", "555", "555", null, null, EstadoCliente.ACTIVO, null);
+        Pago pagoCarla = new Pago();
+        pagoCarla.setCliente(otroCarlos);
+        pagoCarla.setFechaVencimiento(LocalDate.of(2026, 9, 10));
+        pagoCarla.setPlan(new Plan(7, "Pase Mensual", new BigDecimal("32500"), 30));
+
         when(clienteRepository.findByNombreContainingIgnoreCase("car"))
                 .thenReturn(List.of(clientePrueba, otroCarlos));
-        when(pagoRepository.findTopByClienteIdAndAnuladoFalseOrderByFechaVencimientoDesc(1)).thenReturn(Optional.empty());
-        when(pagoRepository.findTopByClienteIdAndAnuladoFalseOrderByFechaVencimientoDesc(2)).thenReturn(Optional.empty());
+        when(pagoRepository.findUltimoPagoPorClientes(List.of(1, 2))).thenReturn(List.of(pagoCarla));
 
         List<ClienteResponse> resultado = clienteService.buscarPorNombreConVencimiento("car");
 
         assertEquals(2, resultado.size());
+        assertNull(resultado.get(0).getFechaVencimiento());
+        assertEquals(LocalDate.of(2026, 9, 10), resultado.get(1).getFechaVencimiento());
+        verify(pagoRepository, times(1)).findUltimoPagoPorClientes(List.of(1, 2));
+        verify(pagoRepository, never()).findTopByClienteIdAndAnuladoFalseOrderByFechaVencimientoDesc(any());
+    }
+
+    @Test
+    @DisplayName("cambiarContrasenaPropia con contraseña actual válida actualiza hash, corta sesiones y revoca refresh tokens")
+    void cambiarContrasenaPropia_conDatosValidos_deberiaActualizarCortarSesionesYRevocarTokens() {
+        clientePrueba.setEmail("carlos@mail.com");
+        clientePrueba.setContrasena(passwordEncoder.encode("claveActual123"));
+        when(clienteRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(clientePrueba));
+        when(clienteRepository.save(any(Cliente.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(pagoRepository.findTopByClienteIdAndAnuladoFalseOrderByFechaVencimientoDesc(1))
+                .thenReturn(Optional.empty());
+
+        ClienteResponse resultado = clienteService.cambiarContrasenaPropia(1, "claveActual123", "claveNueva2026");
+
+        assertNotNull(resultado);
+        assertTrue(passwordEncoder.matches("claveNueva2026", clientePrueba.getContrasena()));
+        assertNotNull(clientePrueba.getSesionesValidasDesde());
+        verify(clienteRepository, times(1)).save(clientePrueba);
+        verify(clienteRefreshTokenService, times(1)).revocarTodosDe(1);
+    }
+
+    @Test
+    @DisplayName("cambiarContrasenaPropia con contraseña actual incorrecta debe rechazarse sin guardar ni revocar")
+    void cambiarContrasenaPropia_conActualIncorrecta_deberiaLanzarExcepcion() {
+        clientePrueba.setContrasena(passwordEncoder.encode("claveActual123"));
+        when(clienteRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(clientePrueba));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                clienteService.cambiarContrasenaPropia(1, "otraClave", "claveNueva2026"));
+
+        assertTrue(ex.getMessage().contains("actual no es correcta"));
+        assertTrue(passwordEncoder.matches("claveActual123", clientePrueba.getContrasena()));
+        assertNull(clientePrueba.getSesionesValidasDesde());
+        verify(clienteRepository, never()).save(any(Cliente.class));
+        verify(clienteRefreshTokenService, never()).revocarTodosDe(any());
+    }
+
+    @Test
+    @DisplayName("cambiarContrasenaPropia con nueva contraseña igual a la actual debe rechazarse")
+    void cambiarContrasenaPropia_conNuevaIgualAActual_deberiaLanzarExcepcion() {
+        clientePrueba.setContrasena(passwordEncoder.encode("claveActual123"));
+        when(clienteRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(clientePrueba));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                clienteService.cambiarContrasenaPropia(1, "claveActual123", "claveActual123"));
+
+        assertTrue(ex.getMessage().contains("distinta de la actual"));
+        verify(clienteRepository, never()).save(any(Cliente.class));
+        verify(clienteRefreshTokenService, never()).revocarTodosDe(any());
+    }
+
+    @Test
+    @DisplayName("cambiarContrasenaPropia debe rechazar contraseñas nuevas mayores a 72 bytes UTF-8")
+    void cambiarContrasenaPropia_conContrasenaMayorA72BytesUtf8_deberiaLanzarExcepcion() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                clienteService.cambiarContrasenaPropia(1, "claveActual123", "ñ".repeat(40)));
+
+        assertEquals("La contraseña no puede superar los 72 bytes", ex.getMessage());
+        verify(clienteRepository, never()).save(any(Cliente.class));
+        verify(clienteRefreshTokenService, never()).revocarTodosDe(any());
+    }
+
+    @Test
+    @DisplayName("resetearAcceso limpia contraseña, genera nuevo código, conserva email, corta sesiones y revoca tokens")
+    void resetearAcceso_deberiaLimpiarContrasenaGenerarCodigoCortarSesionesYRevocarTokens() {
+        clientePrueba.setEmail("carlos@mail.com");
+        clientePrueba.setContrasena(passwordEncoder.encode("claveActual123"));
+        clientePrueba.setCodigoActivacion(null);
+        when(clienteRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(clientePrueba));
+        when(clienteRepository.existsByCodigoActivacion(any())).thenReturn(false);
+        when(clienteRepository.save(any(Cliente.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Cliente resultado = clienteService.resetearAcceso(1);
+
+        assertNull(resultado.getContrasena());
+        assertNotNull(resultado.getCodigoActivacion());
+        assertEquals("carlos@mail.com", resultado.getEmail());
+        assertNotNull(resultado.getSesionesValidasDesde());
+        verify(clienteRepository, times(1)).save(clientePrueba);
+        verify(clienteRefreshTokenService, times(1)).revocarTodosDe(1);
     }
 }

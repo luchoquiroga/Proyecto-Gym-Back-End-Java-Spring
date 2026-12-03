@@ -2,6 +2,7 @@ package com.gimnasio.api.security;
 
 import com.gimnasio.api.models.Usuario;
 import com.gimnasio.api.models.enums.RolUsuario;
+import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.security.SignatureException;
 import org.junit.jupiter.api.BeforeEach;
@@ -68,5 +69,18 @@ class JwtServiceTest {
         String token = jwtService.generarAccessToken(usuarioAdmin);
 
         assertFalse(jwtService.esRefreshToken(token));
+    }
+
+    @Test
+    @DisplayName("esRefreshToken sobre Claims ya validados distingue refresh token de access token")
+    void esRefreshTokenConClaims_deberiaDistinguirRefreshDeAccess() {
+        String refreshToken = jwtService.generarRefreshToken(usuarioAdmin, jwtService.generarJti());
+        String accessToken = jwtService.generarAccessToken(usuarioAdmin);
+
+        Claims claimsRefresh = jwtService.validarYObtenerClaims(refreshToken);
+        Claims claimsAccess = jwtService.validarYObtenerClaims(accessToken);
+
+        assertTrue(jwtService.esRefreshToken(claimsRefresh));
+        assertFalse(jwtService.esRefreshToken(claimsAccess));
     }
 }

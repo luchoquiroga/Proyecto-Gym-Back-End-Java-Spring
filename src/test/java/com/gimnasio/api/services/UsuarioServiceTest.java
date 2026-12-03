@@ -108,7 +108,7 @@ class UsuarioServiceTest {
     @Test
     @DisplayName("Cambiar la contraseña propia debe guardar la nueva clave hasheada y cerrar las sesiones")
     void cambiarContrasenaPropia_deberiaCambiarClave() {
-        when(usuarioRepository.findById(1)).thenReturn(Optional.of(usuarioAdmin));
+        when(usuarioRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(usuarioAdmin));
         when(usuarioRepository.save(any(Usuario.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         Usuario actualizado = usuarioService.cambiarContrasenaPropia(1, "admin123456789", "nuevaClave2026");
@@ -122,7 +122,7 @@ class UsuarioServiceTest {
     @Test
     @DisplayName("Cambiar la contraseña propia con la actual incorrecta no debe tocar nada")
     void cambiarContrasenaPropia_conActualIncorrecta_deberiaLanzarExcepcion() {
-        when(usuarioRepository.findById(1)).thenReturn(Optional.of(usuarioAdmin));
+        when(usuarioRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(usuarioAdmin));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
                 usuarioService.cambiarContrasenaPropia(1, "la_que_no_es", "nuevaClave2026"));
@@ -135,7 +135,7 @@ class UsuarioServiceTest {
     @Test
     @DisplayName("La contraseña nueva no puede ser la misma que la actual")
     void cambiarContrasenaPropia_conLaMismaClave_deberiaLanzarExcepcion() {
-        when(usuarioRepository.findById(1)).thenReturn(Optional.of(usuarioAdmin));
+        when(usuarioRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(usuarioAdmin));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
                 usuarioService.cambiarContrasenaPropia(1, "admin123456789", "admin123456789"));
@@ -181,7 +181,7 @@ class UsuarioServiceTest {
     @Test
     @DisplayName("Dar de baja debe rechazar al último ADMIN activo del sistema")
     void darDeBaja_conUltimoAdminActivo_deberiaLanzarExcepcion() {
-        when(usuarioRepository.findById(1)).thenReturn(Optional.of(usuarioAdmin));
+        when(usuarioRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(usuarioAdmin));
         when(usuarioRepository.findActivosPorRolParaActualizar(RolUsuario.ADMIN)).thenReturn(List.of(usuarioAdmin));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
@@ -195,7 +195,7 @@ class UsuarioServiceTest {
     @Test
     @DisplayName("Dar de baja a un ADMIN que no es el último ni quien lo pide debe desactivarlo y cerrar sus sesiones")
     void darDeBaja_casoNormal_deberiaDesactivar() {
-        when(usuarioRepository.findById(1)).thenReturn(Optional.of(usuarioAdmin));
+        when(usuarioRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(usuarioAdmin));
         Usuario otroAdmin = new Usuario(3, "otroAdmin", "sin-uso", RolUsuario.ADMIN);
         when(usuarioRepository.findActivosPorRolParaActualizar(RolUsuario.ADMIN))
                 .thenReturn(List.of(usuarioAdmin, otroAdmin));
@@ -215,7 +215,7 @@ class UsuarioServiceTest {
     @DisplayName("Reactivar una cuenta dada de baja debe volver a habilitarla")
     void cambiarActivo_reactivando_deberiaHabilitarLaCuenta() {
         usuarioAdmin.setActivo(false);
-        when(usuarioRepository.findById(1)).thenReturn(Optional.of(usuarioAdmin));
+        when(usuarioRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(usuarioAdmin));
         when(usuarioRepository.save(any(Usuario.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         Usuario reactivado = usuarioService.cambiarActivo(1, true, 2);
@@ -246,6 +246,38 @@ class UsuarioServiceTest {
                 usuarioService.registrar(new Usuario(null, "admin", "otraClave", RolUsuario.GERENCIA)));
 
         assertTrue(ex.getMessage().contains("dada de baja"));
+        verify(usuarioRepository, never()).save(any(Usuario.class));
+    }
+
+    @Test
+    @DisplayName("Registrar con contraseña multibyte que supera 72 bytes UTF-8 debe rechazarse")
+    void registrar_conContrasenaMayorA72BytesUtf8_deberiaLanzarExcepcion() {
+        Usuario nuevo = new Usuario(null, "nuevo", "ñ".repeat(40), RolUsuario.GERENCIA);
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                usuarioService.registrar(nuevo));
+
+        assertEquals("La contraseña no puede superar los 72 bytes", ex.getMessage());
+        verify(usuarioRepository, never()).save(any(Usuario.class));
+    }
+
+    @Test
+    @DisplayName("Cambiar la contraseña propia a más de 72 bytes UTF-8 debe rechazarse")
+    void cambiarContrasenaPropia_conNuevaContrasenaMayorA72BytesUtf8_deberiaLanzarExcepcion() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                usuarioService.cambiarContrasenaPropia(1, "admin123456789", "ñ".repeat(40)));
+
+        assertEquals("La contraseña no puede superar los 72 bytes", ex.getMessage());
+        verify(usuarioRepository, never()).save(any(Usuario.class));
+    }
+
+    @Test
+    @DisplayName("Resetear contraseña a más de 72 bytes UTF-8 debe rechazarse")
+    void resetearContrasena_conNuevaContrasenaMayorA72BytesUtf8_deberiaLanzarExcepcion() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                usuarioService.resetearContrasena(2, "ñ".repeat(40), 1));
+
+        assertEquals("La contraseña no puede superar los 72 bytes", ex.getMessage());
         verify(usuarioRepository, never()).save(any(Usuario.class));
     }
 }

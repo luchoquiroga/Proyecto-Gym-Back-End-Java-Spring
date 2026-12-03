@@ -8,8 +8,9 @@
 # Secrets que hay que cargar en GitHub (Settings → Secrets and variables → Actions):
 #   SUPABASE_DB_URL     URI del Session pooler con el usuario dueño (postgres.<ref>), la de
 #                       "Connect" en Supabase: postgresql://postgres.<ref>:<clave>@aws-0-...:5432/postgres
-#                       El dueño hace falta porque las tablas tienen RLS (V8) y el usuario de la
-#                       app (gimnasio_runtime) no ve todas las filas.
+#                       El dueño hace falta porque `pg_dump --schema=public` incluye
+#                       `flyway_schema_history` y el usuario de la app (`gimnasio_runtime`,
+#                       aunque tiene `BYPASSRLS` desde V10) no tiene permiso `SELECT` sobre esa tabla.
 #   BACKUP_PASSPHRASE   Clave para cifrar. Generala con `openssl rand -base64 32` y guardala
 #                       TAMBIÉN fuera de GitHub (gestor de contraseñas): sin ella, los backups
 #                       no sirven para nada.
@@ -88,7 +89,7 @@ jobs:
           shred -u backup.dump contenido.txt
 
       - name: Guardar el backup cifrado
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: backup-base-${{ github.run_id }}
           path: backup-*.dump.gpg
