@@ -1,5 +1,6 @@
 package com.gimnasio.api.security;
 
+import com.gimnasio.api.dto.CambioContrasenaRequest;
 import com.gimnasio.api.dto.ClienteLoginRequest;
 import com.gimnasio.api.dto.ClienteRegistroRequest;
 import com.gimnasio.api.dto.LoginRequest;
@@ -341,6 +342,125 @@ class AtaquesIntegrationTest {
             org.hamcrest.MatcherAssert.assertThat(setCookie, containsString("SameSite=Lax"));
             org.hamcrest.MatcherAssert.assertThat(setCookie, containsString("Path=/"));
         }
+    }
+
+    // --- Aislamiento de cambio de contraseña y corte de sesiones del socio ---
+
+    @Test
+    @DisplayName("Staff no puede llamar a PUT /clientes/cambiar-contrasena (evita colisión de IDs) ni un CLIENTE al de usuarios")
+    void cambioContrasenaCruzadoEntrePortales_deberiaDevolver403() throws Exception {
+        String tokenAdmin = loguearComoAdmin();
+        String tokenGerencia = loguearComoGerencia("gerencia.ataque6");
+        String tokenSocio = tokenDe(loguearClienteCompleto("555-AT7", "socio.ataque7@test.com"));
+
+        String bodyCambio = objectMapper.writeValueAsString(
+                new CambioContrasenaRequest("claveSocio123", "claveNueva12345"));
+
+        mockMvc.perform(put("/api/v1/clientes/cambiar-contrasena")
+                        .header("Authorization", "Bearer " + tokenAdmin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyCambio))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(put("/api/v1/clientes/cambiar-contrasena")
+                        .header("Authorization", "Bearer " + tokenGerencia)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyCambio))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(put("/api/v1/usuarios/cambiar-contrasena")
+                        .header("Authorization", "Bearer " + tokenSocio)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyCambio))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("Un CLIENTE no puede llamar a POST /clientes/{id}/resetear-acceso ni sobre otro socio ni sobre sí mismo")
+    void clienteEnResetearAcceso_deberiaDevolver403() throws Exception {
+        MockHttpServletResponse loginSocio = loguearClienteCompleto("555-AT8", "socio.ataque8@test.com");
+        String tokenSocio = tokenDe(loginSocio);
+        Integer propioId = objectMapper.readTree(loginSocio.getContentAsString()).get("cliente").get("id").asInt();
+        Cliente otroSocio = clienteRepository.save(
+                new Cliente(null, "Otro", "Socio", "555-AT9", "555AT9", null, null, EstadoCliente.ACTIVO, null));
+
+        mockMvc.perform(post("/api/v1/clientes/" + otroSocio.getId() + "/resetear-acceso")
+                        .header("Authorization", "Bearer " + tokenSocio))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/clientes/" + propioId + "/resetear-acceso")
+                        .header("Authorization", "Bearer " + tokenSocio))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("Cambiar la propia contraseña del socio mata en el acto su access token y su cookie de refresh")
+    void cambioDeContrasenaDeCliente_cierraLasSesionesEnElActo() throws Exception {
+        MockHttpServletResponse loginSocio = loguearClienteCompleto("555-AT10", "socio.ataque10@test.com");
+        String accessPrevio = tokenDe(loginSocio);
+        String refreshPrevio = cookieDe(loginSocio, "clienteRefreshToken");
+        Integer idSocio = objectMapper.readTree(loginSocio.getContentAsString()).get("cliente").get("id").asInt();
+
+        mockMvc.perform(get("/api/v1/clientes/" + idSocio).header("Authorization", "Bearer " + accessPrevio))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(put("/api/v1/clientes/cambiar-contrasena")
+                        .header("Authorization", "Bearer " + accessPrevio)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new CambioContrasenaRequest("claveSocio123", "claveNueva12345"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/clientes/" + idSocio).header("Authorization", "Bearer " + accessPrevio))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/v1/clientes/refresh")
+                        .cookie(new jakarta.servlet.http.Cookie("clienteRefreshToken", refreshPrevio)))
+                .andExpect(status().isUnauthorized());
+
+        Thread.sleep(1100);
+        String accessNuevo = tokenDe(loginCliente("socio.ataque10@test.com", "claveNueva12345"));
+        mockMvc.perform(get("/api/v1/clientes/" + idSocio).header("Authorization", "Bearer " + accessNuevo))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("Si el staff ejecuta resetear-acceso de un socio, su access token y su cookie de refresh mueren en el acto")
+    void resetearAccesoDeCliente_mataAccessYRefreshPrevios() throws Exception {
+        MockHttpServletResponse loginSocio = loguearClienteCompleto("555-AT11", "socio.ataque11@test.com");
+        String accessPrevio = tokenDe(loginSocio);
+        String refreshPrevio = cookieDe(loginSocio, "clienteRefreshToken");
+        Integer idSocio = objectMapper.readTree(loginSocio.getContentAsString()).get("cliente").get("id").asInt();
+
+        mockMvc.perform(post("/api/v1/clientes/" + idSocio + "/resetear-acceso")
+                        .header("Authorization", "Bearer " + loguearComoAdmin()))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/clientes/" + idSocio).header("Authorization", "Bearer " + accessPrevio))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/v1/clientes/refresh")
+                        .cookie(new jakarta.servlet.http.Cookie("clienteRefreshToken", refreshPrevio)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @DisplayName("Un token de CLIENTE sin fecha de emisión (iat) o de un id inexistente devuelve 401")
+    void tokenDeClienteSinIatOInexistente_deberiaDevolver401() throws Exception {
+        MockHttpServletResponse loginSocio = loguearClienteCompleto("555-AT12", "socio.ataque12@test.com");
+        Integer idSocio = objectMapper.readTree(loginSocio.getContentAsString()).get("cliente").get("id").asInt();
+        byte[] clave = entorno.getRequiredProperty("jwt.secret").getBytes();
+
+        String tokenSinIat = Jwts.builder().subject("socio.ataque12@test.com").claim("id", idSocio).claim("rol", "CLIENTE")
+                .expiration(new Date(System.currentTimeMillis() + 3_600_000))
+                .signWith(Keys.hmacShaKeyFor(clave)).compact();
+
+        mockMvc.perform(get("/api/v1/clientes/" + idSocio).header("Authorization", "Bearer " + tokenSinIat))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/v1/clientes/999999")
+                        .header("Authorization", "Bearer " + tokenFirmadoDeVerdad(999_999, "fantasma@test.com", "CLIENTE")))
+                .andExpect(status().isUnauthorized());
     }
 
     // --- Helpers ---

@@ -11,6 +11,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -36,4 +37,11 @@ public interface ClienteRepository extends JpaRepository<Cliente, Integer> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT c FROM Cliente c WHERE c.id = :id")
     Optional<Cliente> findByIdParaActualizar(@Param("id") Integer id);
+
+    // Lo consulta JwtAuthenticationFilter en cada request de CLIENTE: un token vale solo si
+    // el socio conserva credenciales activas (contrasena != null) y se emitió después del
+    // último corte de sesiones (cambio de contraseña o reset administrativo de acceso).
+    @Query("SELECT COUNT(c) > 0 FROM Cliente c WHERE c.id = :id AND c.contrasena IS NOT NULL "
+            + "AND (c.sesionesValidasDesde IS NULL OR c.sesionesValidasDesde < :emitidoEn)")
+    boolean tieneSesionVigente(@Param("id") Integer id, @Param("emitidoEn") Instant emitidoEn);
 }

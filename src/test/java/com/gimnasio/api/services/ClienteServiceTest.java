@@ -10,6 +10,7 @@ import com.gimnasio.api.models.Plan;
 import com.gimnasio.api.models.enums.EstadoCliente;
 import com.gimnasio.api.repositories.ClienteRepository;
 import com.gimnasio.api.repositories.PagoRepository;
+import com.gimnasio.api.security.ClienteRefreshTokenService;
 import com.gimnasio.api.services.impl.ClienteServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -41,6 +42,9 @@ class ClienteServiceTest {
     @Mock
     private PagoRepository pagoRepository;
 
+    @Mock
+    private ClienteRefreshTokenService clienteRefreshTokenService;
+
     // Se usa una instancia real (no un mock) por el mismo motivo que en UsuarioServiceTest:
     // el hashing no es determinístico en su salida, mockearlo no aportaría nada.
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
@@ -51,7 +55,8 @@ class ClienteServiceTest {
 
     @BeforeEach
     void setUp() {
-        clienteService = new ClienteServiceImpl(clienteRepository, pagoRepository, passwordEncoder);
+        clienteService = new ClienteServiceImpl(
+                clienteRepository, pagoRepository, passwordEncoder, clienteRefreshTokenService);
         clientePrueba = new Cliente(1, "Carlos", "Gómez", "123456789", "123456789", null, null, EstadoCliente.INACTIVO, null);
     }
 
@@ -515,5 +520,85 @@ class ClienteServiceTest {
         assertEquals(LocalDate.of(2026, 9, 10), resultado.get(1).getFechaVencimiento());
         verify(pagoRepository, times(1)).findUltimoPagoPorClientes(List.of(1, 2));
         verify(pagoRepository, never()).findTopByClienteIdAndAnuladoFalseOrderByFechaVencimientoDesc(any());
+    }
+
+    @Test
+    @DisplayName("cambiarContrasenaPropia con contraseña actual válida actualiza hash, corta sesiones y revoca refresh tokens")
+    void cambiarContrasenaPropia_conDatosValidos_deberiaActualizarCortarSesionesYRevocarTokens() {
+        clientePrueba.setEmail("carlos@mail.com");
+        clientePrueba.setContrasena(passwordEncoder.encode("claveActual123"));
+        when(clienteRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(clientePrueba));
+        when(clienteRepository.save(any(Cliente.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(pagoRepository.findTopByClienteIdAndAnuladoFalseOrderByFechaVencimientoDesc(1))
+                .thenReturn(Optional.empty());
+
+        ClienteResponse resultado = clienteService.cambiarContrasenaPropia(1, "claveActual123", "claveNueva2026");
+
+        assertNotNull(resultado);
+        assertTrue(passwordEncoder.matches("claveNueva2026", clientePrueba.getContrasena()));
+        assertNotNull(clientePrueba.getSesionesValidasDesde());
+        verify(clienteRepository, times(1)).save(clientePrueba);
+        verify(clienteRefreshTokenService, times(1)).revocarTodosDe(1);
+    }
+
+    @Test
+    @DisplayName("cambiarContrasenaPropia con contraseña actual incorrecta debe rechazarse sin guardar ni revocar")
+    void cambiarContrasenaPropia_conActualIncorrecta_deberiaLanzarExcepcion() {
+        clientePrueba.setContrasena(passwordEncoder.encode("claveActual123"));
+        when(clienteRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(clientePrueba));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                clienteService.cambiarContrasenaPropia(1, "otraClave", "claveNueva2026"));
+
+        assertTrue(ex.getMessage().contains("actual no es correcta"));
+        assertTrue(passwordEncoder.matches("claveActual123", clientePrueba.getContrasena()));
+        assertNull(clientePrueba.getSesionesValidasDesde());
+        verify(clienteRepository, never()).save(any(Cliente.class));
+        verify(clienteRefreshTokenService, never()).revocarTodosDe(any());
+    }
+
+    @Test
+    @DisplayName("cambiarContrasenaPropia con nueva contraseña igual a la actual debe rechazarse")
+    void cambiarContrasenaPropia_conNuevaIgualAActual_deberiaLanzarExcepcion() {
+        clientePrueba.setContrasena(passwordEncoder.encode("claveActual123"));
+        when(clienteRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(clientePrueba));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                clienteService.cambiarContrasenaPropia(1, "claveActual123", "claveActual123"));
+
+        assertTrue(ex.getMessage().contains("distinta de la actual"));
+        verify(clienteRepository, never()).save(any(Cliente.class));
+        verify(clienteRefreshTokenService, never()).revocarTodosDe(any());
+    }
+
+    @Test
+    @DisplayName("cambiarContrasenaPropia debe rechazar contraseñas nuevas mayores a 72 bytes UTF-8")
+    void cambiarContrasenaPropia_conContrasenaMayorA72BytesUtf8_deberiaLanzarExcepcion() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                clienteService.cambiarContrasenaPropia(1, "claveActual123", "ñ".repeat(40)));
+
+        assertEquals("La contraseña no puede superar los 72 bytes", ex.getMessage());
+        verify(clienteRepository, never()).save(any(Cliente.class));
+        verify(clienteRefreshTokenService, never()).revocarTodosDe(any());
+    }
+
+    @Test
+    @DisplayName("resetearAcceso limpia contraseña, genera nuevo código, conserva email, corta sesiones y revoca tokens")
+    void resetearAcceso_deberiaLimpiarContrasenaGenerarCodigoCortarSesionesYRevocarTokens() {
+        clientePrueba.setEmail("carlos@mail.com");
+        clientePrueba.setContrasena(passwordEncoder.encode("claveActual123"));
+        clientePrueba.setCodigoActivacion(null);
+        when(clienteRepository.findByIdParaActualizar(1)).thenReturn(Optional.of(clientePrueba));
+        when(clienteRepository.existsByCodigoActivacion(any())).thenReturn(false);
+        when(clienteRepository.save(any(Cliente.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Cliente resultado = clienteService.resetearAcceso(1);
+
+        assertNull(resultado.getContrasena());
+        assertNotNull(resultado.getCodigoActivacion());
+        assertEquals("carlos@mail.com", resultado.getEmail());
+        assertNotNull(resultado.getSesionesValidasDesde());
+        verify(clienteRepository, times(1)).save(clientePrueba);
+        verify(clienteRefreshTokenService, times(1)).revocarTodosDe(1);
     }
 }

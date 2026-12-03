@@ -8,6 +8,8 @@ import org.hibernate.annotations.Formula;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.time.Instant;
+
 @Entity
 @Table(name = "clientes")
 @Data
@@ -72,6 +74,15 @@ public class Cliente {
     @JsonIgnore
     @Column(name = "codigo_activacion", unique = true, length = 10)
     private String codigoActivacion;
+
+    /**
+     * Corte de sesiones: solo valen los access tokens emitidos después de este momento. Lo
+     * mueven el cambio de contraseña del socio y el reset administrativo de acceso (ver V13).
+     * Null si nunca hubo corte.
+     */
+    @JsonIgnore
+    @Column(name = "sesiones_validas_desde")
+    private Instant sesionesValidasDesde;
     /**
      * Posición del estado en el orden en que lo lee el mostrador: ACTIVO, MOROSO, INACTIVO.
      * Existe solo para poder pedir GET /clientes?sort=ordenEstado,asc: el estado se guarda

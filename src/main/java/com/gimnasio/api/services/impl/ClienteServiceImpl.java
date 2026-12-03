@@ -10,6 +10,7 @@ import com.gimnasio.api.models.Pago;
 import com.gimnasio.api.models.enums.EstadoCliente;
 import com.gimnasio.api.repositories.ClienteRepository;
 import com.gimnasio.api.repositories.PagoRepository;
+import com.gimnasio.api.security.ClienteRefreshTokenService;
 import com.gimnasio.api.services.ClienteService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -20,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -44,12 +46,20 @@ public class ClienteServiceImpl implements ClienteService {
     private final ClienteRepository clienteRepository;
     private final PagoRepository pagoRepository;
     private final PasswordEncoder passwordEncoder;
+    private final ClienteRefreshTokenService clienteRefreshTokenService;
 
 
     // Privado: dejó de estar en la interfaz al sacarse el último consumidor externo.
     // Adentro lo usan actualizar(), cambiarEstado() y el alta de credenciales.
     private Cliente obtenerPorId(Integer id) {
         return clienteRepository.findById(id)
+                .orElseThrow(() -> new RecursoNoEncontradoException("Cliente no encontrado con id: " + id));
+    }
+
+    // Con la fila del socio bloqueada, para que un /refresh simultáneo no inserte un token que
+    // revocarTodosDe no llegue a ver (ver ClienteRefreshTokenService.rotar).
+    private Cliente obtenerParaCortarSesiones(Integer id) {
+        return clienteRepository.findByIdParaActualizar(id)
                 .orElseThrow(() -> new RecursoNoEncontradoException("Cliente no encontrado con id: " + id));
     }
 
@@ -192,6 +202,38 @@ public class ClienteServiceImpl implements ClienteService {
         // De un solo uso: una vez canjeado no debe volver a servir para reclamar la cuenta.
         cliente.setCodigoActivacion(null);
         return clienteRepository.save(cliente);
+    }
+
+    @Override
+    @Transactional
+    public ClienteResponse cambiarContrasenaPropia(Integer clienteId, String contrasenaActual, String nuevaContrasena) {
+        validarBytesContrasena(nuevaContrasena);
+        Cliente cliente = obtenerParaCortarSesiones(clienteId);
+
+        if (cliente.getContrasena() == null || !passwordEncoder.matches(contrasenaActual, cliente.getContrasena())) {
+            throw new IllegalArgumentException("La contraseña actual no es correcta.");
+        }
+        if (passwordEncoder.matches(nuevaContrasena, cliente.getContrasena())) {
+            throw new IllegalArgumentException("La nueva contraseña tiene que ser distinta de la actual.");
+        }
+
+        cliente.setContrasena(passwordEncoder.encode(nuevaContrasena));
+        cliente.setSesionesValidasDesde(Instant.now());
+        Cliente guardado = clienteRepository.save(cliente);
+        clienteRefreshTokenService.revocarTodosDe(clienteId);
+        return ClienteResponse.desde(guardado, ultimoPago(guardado.getId()));
+    }
+
+    @Override
+    @Transactional
+    public Cliente resetearAcceso(Integer id) {
+        Cliente cliente = obtenerParaCortarSesiones(id);
+        cliente.setContrasena(null);
+        cliente.setCodigoActivacion(generarCodigoActivacionUnico());
+        cliente.setSesionesValidasDesde(Instant.now());
+        Cliente guardado = clienteRepository.save(cliente);
+        clienteRefreshTokenService.revocarTodosDe(id);
+        return guardado;
     }
 
     /**

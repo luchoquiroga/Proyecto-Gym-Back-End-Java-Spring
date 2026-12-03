@@ -118,6 +118,17 @@ public class SecurityConfig {
                         // no debe poder crear, modificar ni cambiar el estado de ningún registro,
                         // ni siquiera el propio, vía estos endpoints)
                         .requestMatchers(HttpMethod.POST, "/api/v1/clientes").hasAnyRole("ADMIN", "GERENCIA")
+                        // Reset administrativo de acceso del socio: tiene que declararse explícito
+                        // porque POST /api/v1/clientes es ruta exacta; sin esto caería bajo
+                        // .anyRequest().authenticated() y un CLIENTE podría resetear a otro socio.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/clientes/*/resetear-acceso")
+                                .hasAnyRole("ADMIN", "GERENCIA")
+                        // Cambio de la contraseña PROPIA del socio: DEBE ser solo CLIENTE e ir ANTES
+                        // del comodín PUT /api/v1/clientes/** (que permite ADMIN/GERENCIA). Como
+                        // toma la identidad de principal.id(), si entrara un ADMIN/GERENCIA ese id
+                        // pertenece a `usuarios` y pisaría al socio con ese mismo id (colisión de PK).
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/clientes/cambiar-contrasena")
+                                .hasRole("CLIENTE")
                         .requestMatchers(HttpMethod.PUT, "/api/v1/clientes/**").hasAnyRole("ADMIN", "GERENCIA")
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/clientes/**").hasAnyRole("ADMIN", "GERENCIA")
                         // ADMIN o GERENCIA: operación diaria (clientes, pagos, consulta de planes)

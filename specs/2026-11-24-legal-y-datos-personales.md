@@ -45,10 +45,10 @@ aterrizada a este sistema: qué ya está cubierto, qué no aplica y qué hay que
 |---|---|---|---|
 | L1 | Páginas públicas `/terminos` y `/privacidad` + footer con links en login, registro y portal del socio | Front | pendiente (necesita datos del responsable) |
 | L2 | Checkbox obligatorio "Acepto TyC y Política de Privacidad" en `/socio/registro` | Front | pendiente |
-| L3 | Prueba de aceptación: tabla `aceptaciones_legales` (V13: socio, versión, fecha, IP, user-agent); el registro rechaza sin aceptación o con versión vieja. La IP sale igual que en `RateLimitFilter.resolverIpCliente` (detrás de proxy) | Back | pendiente (va junto con L2) |
+| L3 | Prueba de aceptación: tabla `aceptaciones_legales` (V14 —V13 quedó para las sesiones del socio, decisión del 2026-12-03—: socio, versión, fecha, IP, user-agent); el registro rechaza sin aceptación o con versión vieja. La IP sale igual que en `RateLimitFilter.resolverIpCliente` (detrás de proxy) | Back | pendiente (va junto con L2) |
 | L4 | Socios ya registrados: el portal pide aceptar la versión vigente antes de seguir | Back + front | pendiente |
 | L5 | ARCO: email de contacto visible en la política y en el portal. La cancelación es **anonimizar** al socio, no borrarlo: los pagos quedan para la caja | Front (email) / back (anonimizar, después) | pendiente |
-| L6 | Backups diarios cifrados | Infra | **hecho** 2026-11-24 |
+| L6 | Backups diarios cifrados | Infra | **hecho y restaurado en simulacro** 2026-11-24 |
 | L7 | Licencias de dependencias transitivas y assets | Back + front | **hecho** 2026-11-24 |
 | L8 | Borradores de TyC, Política de Privacidad y puntos del contrato B2B | Docs | pendiente (necesita datos del responsable) |
 
@@ -61,13 +61,12 @@ AR, verifica que el dump traiga los datos de cada tabla, lo cifra con AES-256 (g
 passphrase por stdin) y lo guarda 30 días como artifact. Puesta en marcha, restauración
 y trampas en `DESPLIEGUE.md` §8.
 
-**Falta (lo hace el usuario):** cargar los secrets `SUPABASE_DB_URL` y
-`BACKUP_PASSPHRASE`, mergear a `master` (el cron solo corre en la rama por defecto),
-correrlo una vez a mano y hacer el simulacro de restauración en una base vacía.
-
-Verificado en local: ida y vuelta dump → cifrado → descifrado con las mismas filas que
-`gym_api_local` (3 usuarios, 7 socios, 3 planes, 18 pagos). No se probó restaurar en una
-base vacía porque `gimnasio_app` no puede crear bases: queda para el simulacro.
+**En marcha desde el 2026-11-24.** Secrets cargados, mergeado a `master` y primer run
+manual en verde. **Simulacro hecho ese mismo día:** el artifact se descifró y se
+restauró en una base local vacía (`simulacro_backup`) con 4 usuarios, 26 socios, 124
+pagos y Flyway en v12. El único error de `pg_restore` fue `schema "public" already
+exists`, que es esperable (ver `DESPLIEGUE.md` §8). Conviene repetir el simulacro de
+vez en cuando, y siempre después de cambiar el workflow o la versión de Postgres.
 
 ## L7 — Licencias (hecho)
 

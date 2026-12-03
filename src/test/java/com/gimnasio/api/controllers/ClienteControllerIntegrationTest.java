@@ -1,5 +1,6 @@
 package com.gimnasio.api.controllers;
 
+import com.gimnasio.api.dto.CambioContrasenaRequest;
 import com.gimnasio.api.dto.ClienteLoginRequest;
 import com.gimnasio.api.dto.ClienteRegistroRequest;
 import com.gimnasio.api.dto.LoginRequest;
@@ -731,5 +732,127 @@ class ClienteControllerIntegrationTest {
             assertTrue(posicion >= posicionAnterior, "Orden roto en el socio " + socio.get("id"));
             posicionAnterior = posicion;
         }
+    }
+
+    @Test
+    @DisplayName("PUT /clientes/cambiar-contrasena permite al socio cambiar su clave y volver a iniciar sesión con la nueva")
+    void cambiarContrasena_comoSocio_deberiaCambiarClaveYPermitirLoginConLaNueva() throws Exception {
+        registrarCliente("Lucas", "Mendez", "555-CC1", "lucas.cambio@test.com", "claveVieja123");
+        MvcResult loginInicial = mockMvc.perform(post("/api/v1/clientes/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new ClienteLoginRequest("lucas.cambio@test.com", "claveVieja123"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String token = extraerCampo(loginInicial, "accessToken");
+
+        mockMvc.perform(put("/api/v1/clientes/cambiar-contrasena")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new CambioContrasenaRequest("claveVieja123", "claveNueva123"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value("lucas.cambio@test.com"))
+                .andExpect(jsonPath("$.contrasena").doesNotExist())
+                .andExpect(jsonPath("$.codigoActivacion").doesNotExist());
+
+        // `iat` tiene precisión de segundos y sesionesValidasDesde < emitidoEn descarta el mismo segundo.
+        Thread.sleep(1100);
+
+        mockMvc.perform(post("/api/v1/clientes/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new ClienteLoginRequest("lucas.cambio@test.com", "claveVieja123"))))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/v1/clientes/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new ClienteLoginRequest("lucas.cambio@test.com", "claveNueva123"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty());
+    }
+
+    @Test
+    @DisplayName("POST /clientes/{id}/resetear-acceso por ADMIN genera nuevo código sin exponer contraseña y permite re-registro y login")
+    void resetearAcceso_comoAdmin_deberiaGenerarCodigoYPermitirReRegistroEInicioDeSesion() throws Exception {
+        registrarCliente("Valeria", "Castro", "555-RA1", "valeria.reset@test.com", "claveVieja123");
+        Cliente socio = clienteRepository.findByEmailIgnoreCase("valeria.reset@test.com").orElseThrow();
+        String tokenAdmin = loguearComoAdmin();
+
+        MvcResult resetResult = mockMvc.perform(post("/api/v1/clientes/" + socio.getId() + "/resetear-acceso")
+                        .header("Authorization", "Bearer " + tokenAdmin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(socio.getId()))
+                .andExpect(jsonPath("$.codigoActivacion").isNotEmpty())
+                .andExpect(jsonPath("$.contrasena").doesNotExist())
+                .andReturn();
+
+        String nuevoCodigo = extraerCampo(resetResult, "codigoActivacion");
+        Cliente despuesDeReset = clienteRepository.findById(socio.getId()).orElseThrow();
+        assertNull(despuesDeReset.getContrasena());
+        assertEquals("valeria.reset@test.com", despuesDeReset.getEmail());
+
+        mockMvc.perform(post("/api/v1/clientes/registro")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new ClienteRegistroRequest(nuevoCodigo, "valeria.reset@test.com", "claveNueva123"))))
+                .andExpect(status().isOk());
+
+        Thread.sleep(1100);
+
+        mockMvc.perform(post("/api/v1/clientes/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new ClienteLoginRequest("valeria.reset@test.com", "claveNueva123"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty());
+    }
+
+    @Test
+    @DisplayName("POST /clientes/{id}/resetear-acceso por GERENCIA permite corregir el email en /registro e iniciar sesión")
+    void resetearAcceso_comoGerencia_deberiaPermitirCorregirEmailYLoguearse() throws Exception {
+        registrarCliente("Mateo", "Ibarra", "555-RG1", "mateo.mal@test.com", "claveVieja123");
+        Cliente socio = clienteRepository.findByEmailIgnoreCase("mateo.mal@test.com").orElseThrow();
+        String tokenGerencia = loguearComoGerencia("gerencia.clientes1");
+
+        MvcResult resetResult = mockMvc.perform(post("/api/v1/clientes/" + socio.getId() + "/resetear-acceso")
+                        .header("Authorization", "Bearer " + tokenGerencia))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.codigoActivacion").isNotEmpty())
+                .andExpect(jsonPath("$.contrasena").doesNotExist())
+                .andReturn();
+
+        String nuevoCodigo = extraerCampo(resetResult, "codigoActivacion");
+
+        mockMvc.perform(post("/api/v1/clientes/registro")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new ClienteRegistroRequest(nuevoCodigo, "mateo.bien@test.com", "claveCorregida123"))))
+                .andExpect(status().isOk());
+
+        Thread.sleep(1100);
+
+        mockMvc.perform(post("/api/v1/clientes/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new ClienteLoginRequest("mateo.bien@test.com", "claveCorregida123"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cliente.email").value("mateo.bien@test.com"))
+                .andExpect(jsonPath("$.accessToken").isNotEmpty());
+    }
+
+    private String loguearComoGerencia(String nombre) throws Exception {
+        mockMvc.perform(post("/api/v1/usuarios")
+                        .header("Authorization", "Bearer " + loguearComoAdmin())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nombre\":\"" + nombre + "\",\"contrasena\":\"claveGerencia123\",\"rol\":\"GERENCIA\"}"))
+                .andExpect(status().isCreated());
+        MvcResult resultado = mockMvc.perform(post("/api/v1/usuarios/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new LoginRequest(nombre, "claveGerencia123"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return extraerCampo(resultado, "accessToken");
     }
 }
