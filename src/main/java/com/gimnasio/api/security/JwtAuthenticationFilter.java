@@ -56,7 +56,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         try {
             Claims claims = jwtService.validarYObtenerClaims(token);
             // Un refresh token bien firmado no sirve como access token: se trata como inválido.
-            if (jwtService.esRefreshToken(token)) {
+            if (jwtService.esRefreshToken(claims)) {
                 throw new JwtException("Se usó un refresh token como access token");
             }
 

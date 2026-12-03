@@ -154,6 +154,53 @@ class RateLimitFilterTest {
         assertEquals("200.1.1.1", filtro.resolverIpCliente(request));
     }
 
+    @Test
+    @DisplayName("La limpieza conserva los baldes con intentos consumidos y no les reinicia el cupo")
+    void limpiarBaldesLlenos_conBaldesEnUso_deberiaConservarlos() throws Exception {
+        RateLimitFilter filtro = new RateLimitFilter(2, 1);
+        FilterChain chain = mock(FilterChain.class);
+
+        assertEquals(200, loginDesdeIp(filtro, chain, "10.0.0.1").getStatus());
+        assertEquals(200, loginDesdeIp(filtro, chain, "10.0.0.1").getStatus());
+        assertEquals(429, loginDesdeIp(filtro, chain, "10.0.0.1").getStatus());
+        assertEquals(200, loginDesdeIp(filtro, chain, "10.0.0.2").getStatus());
+        assertEquals(2, filtro.cantidadBaldes());
+
+        filtro.limpiarBaldesLlenos();
+
+        assertEquals(2, filtro.cantidadBaldes());
+        assertEquals(429, loginDesdeIp(filtro, chain, "10.0.0.1").getStatus());
+    }
+
+    @Test
+    @DisplayName("La limpieza elimina los baldes que ya recuperaron el cupo completo y conserva los demás")
+    void limpiarBaldesLlenos_conBaldeRecargado_deberiaEliminarloYConservarElParcial() throws Exception {
+        // Con 2000 intentos/minuto (recarga greedy), 1 token tarda 30 ms en recuperarse.
+        RateLimitFilter filtro = new RateLimitFilter(2000, 1);
+        FilterChain chain = mock(FilterChain.class);
+
+        assertEquals(200, loginDesdeIp(filtro, chain, "10.0.0.1").getStatus());
+        Thread.sleep(100);
+
+        // A la segunda IP le consumimos 200 tokens (6 segundos de recarga) para que siga en uso.
+        for (int i = 0; i < 200; i++) {
+            assertEquals(200, loginDesdeIp(filtro, chain, "10.0.0.2").getStatus());
+        }
+        assertEquals(2, filtro.cantidadBaldes());
+
+        filtro.limpiarBaldesLlenos();
+
+        assertEquals(1, filtro.cantidadBaldes());
+    }
+
+    private MockHttpServletResponse loginDesdeIp(RateLimitFilter filtro, FilterChain chain, String ip) throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/usuarios/login");
+        request.setRemoteAddr(ip);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filtro.doFilterInternal(request, response, chain);
+        return response;
+    }
+
     private MockHttpServletResponse loginEn(RateLimitFilter filtro, FilterChain chain, String ruta) throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", ruta);
         request.setRemoteAddr("127.0.0.1");

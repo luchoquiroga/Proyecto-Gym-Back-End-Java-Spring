@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.lang.NonNull;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.UrlPathHelper;
@@ -110,6 +111,20 @@ public class RateLimitFilter extends OncePerRequestFilter {
         // aproximación que hay (la agregó el primer proxy).
         int posicion = Math.max(0, ips.length - proxiesConfiables);
         return ips[posicion].trim();
+    }
+
+    /**
+     * Un balde recargado al máximo se comporta idéntico a uno inexistente: borrarlo no cambia
+     * el cupo de nadie y evita que el {@link ConcurrentHashMap} acumule entradas de IPs viejas
+     * para siempre.
+     */
+    @Scheduled(fixedRate = 300_000)
+    void limpiarBaldesLlenos() {
+        buckets.values().removeIf(b -> b.getAvailableTokens() >= capacidad);
+    }
+
+    int cantidadBaldes() {
+        return buckets.size();
     }
 
     private Bucket crearBucket() {

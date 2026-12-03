@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -24,8 +25,8 @@ public interface PagoRepository extends JpaRepository<Pago, Integer> {
     Optional<Integer> findClienteIdDelPago(@Param("id") Integer id);
 
     // Último pago de UN solo cliente (mayor fecha de vencimiento). Pensado para los casos
-    // donde solo hace falta la fecha de vencimiento vigente de un socio puntual (GET /clientes/{id}
-    // y /clientes/buscar): una sola fila, sin necesidad de traer ni mapear el resto de la tabla.
+    // donde solo hace falta la fecha de vencimiento vigente de un socio puntual (GET /clientes/{id},
+    // edición y cambio de estado): una sola fila, sin necesidad de traer ni mapear el resto de la tabla.
     Optional<Pago> findTopByClienteIdAndAnuladoFalseOrderByFechaVencimientoDesc(Integer clienteId);
 
     // Trae el pago más reciente (mayor fecha de vencimiento) de cada cliente en una sola consulta
@@ -36,6 +37,13 @@ public interface PagoRepository extends JpaRepository<Pago, Integer> {
     @Query("SELECT p FROM Pago p WHERE p.anulado = false AND p.fechaVencimiento = " +
             "(SELECT MAX(p2.fechaVencimiento) FROM Pago p2 WHERE p2.cliente = p.cliente AND p2.anulado = false)")
     List<Pago> findUltimoPagoPorCadaCliente();
+
+    // Misma regla que findUltimoPagoPorCadaCliente(), pero acotada a un subconjunto de socios
+    // (una página o los resultados de una búsqueda) y trayendo el plan en la misma consulta
+    // para armar ClienteResponse sin N+1 ni escanear pagos de socios que no se están listando.
+    @Query("SELECT p FROM Pago p JOIN FETCH p.plan WHERE p.anulado = false AND p.cliente.id IN :clienteIds " +
+            "AND p.fechaVencimiento = (SELECT MAX(p2.fechaVencimiento) FROM Pago p2 WHERE p2.cliente = p.cliente AND p2.anulado = false)")
+    List<Pago> findUltimoPagoPorClientes(@Param("clienteIds") Collection<Integer> clienteIds);
 
     // Hasta cuándo estaba cubierto el socio a una fecha dada, para encadenar un cobro
     // anticipado al período vigente. Mira solo los pagos cobrados hasta esa fecha: así un

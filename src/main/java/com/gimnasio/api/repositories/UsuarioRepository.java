@@ -17,6 +17,14 @@ import java.util.Optional;
 public interface UsuarioRepository extends JpaRepository<Usuario, Integer> {
     Optional<Usuario> findByNombre(String nombre);
 
+    // Lee la cuenta bloqueando su fila (SELECT ... FOR UPDATE) hasta que termine la transacción.
+    // Serializa la rotación de refresh tokens con el corte de sesiones (baja, cambio o reset de
+    // contraseña): sin esto, un /refresh simultáneo insertaba un token que revocarTodosDe no
+    // llegaba a ver y la sesión sobrevivía al corte. Ver RefreshTokenService.rotar.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT u FROM Usuario u WHERE u.id = :id")
+    Optional<Usuario> findByIdParaActualizar(@Param("id") Integer id);
+
     // Lo consulta JwtAuthenticationFilter en cada request de staff: un SELECT por PK, barato.
     // Un token vale si la cuenta está activa y se emitió después del último corte de sesiones
     // (baja o cambio de contraseña): reactivar la cuenta no resucita los tokens anteriores.

@@ -18,8 +18,8 @@ import lombok.NoArgsConstructor;
  * en este DTO cierra el mass assignment de raíz, en vez de depender de anularlos
  * a mano después en el service (como se hacía antes con setId(null) etc.).
  *
- * En PUT (edición) solo se aplican nombre, apellido y telefono: email y contrasena se
- * ignoran deliberadamente, porque el email es la identidad de login del socio y la
+ * En PUT (edición) solo se aplican nombre, apellido, telefono y documento: email y contrasena
+ * se ignoran deliberadamente, porque el email es la identidad de login del socio y la
  * contraseña la define él mismo en /registro. Se editan por sus propios flujos, no
  * desde el mostrador.
  */

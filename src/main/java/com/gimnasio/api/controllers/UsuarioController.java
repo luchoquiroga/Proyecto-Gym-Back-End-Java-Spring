@@ -1,5 +1,6 @@
 package com.gimnasio.api.controllers;
 
+import com.gimnasio.api.config.OrdenamientoPermitido;
 import com.gimnasio.api.dto.CambioActivoRequest;
 import com.gimnasio.api.dto.CambioContrasenaRequest;
 import com.gimnasio.api.dto.LoginRequest;
@@ -87,11 +88,11 @@ public class UsuarioController {
         }
 
         try {
-            Usuario usuario = refreshTokenService.validar(refreshToken);
-            String nuevoRefreshToken = refreshTokenService.rotar(refreshToken, usuario);
+            RefreshTokenService.RotacionUsuario rotacion = refreshTokenService.rotar(refreshToken);
+            Usuario usuario = rotacion.usuario();
             String nuevoAccessToken = jwtService.generarAccessToken(usuario);
 
-            agregarCookieRefresh(response, nuevoRefreshToken, maxAgeRefreshSegundos());
+            agregarCookieRefresh(response, rotacion.nuevoRefreshToken(), maxAgeRefreshSegundos());
 
             RefreshResponse cuerpo = new RefreshResponse(nuevoAccessToken, UsuarioResponse.desde(usuario));
             return ResponseEntity.ok(cuerpo);
@@ -120,6 +121,7 @@ public class UsuarioController {
     @GetMapping
     public ResponseEntity<PaginaResponse<UsuarioResponse>> obtenerTodos(
             @PageableDefault(size = 20) Pageable pageable) {
+        OrdenamientoPermitido.validar(pageable, OrdenamientoPermitido.USUARIOS);
         return ResponseEntity.ok(PaginaResponse.desde(usuarioService.obtenerTodos(pageable), UsuarioResponse::desde));
     }
 

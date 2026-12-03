@@ -692,6 +692,20 @@ class ClienteControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("GET /clientes con sort por campos ocultos o sensibles debe devolver 400")
+    void listarClientes_conSortPorCampoOculto_deberiaDevolver400() throws Exception {
+        mockMvc.perform(get("/api/v1/clientes").param("sort", "codigoActivacion,asc")
+                        .header("Authorization", "Bearer " + loguearComoAdmin()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensaje").value("No se puede ordenar por 'codigoActivacion'"));
+
+        mockMvc.perform(get("/api/v1/clientes").param("sort", "contrasena,asc")
+                        .header("Authorization", "Bearer " + loguearComoAdmin()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensaje").value("No se puede ordenar por 'contrasena'"));
+    }
+
+    @Test
     @DisplayName("GET /clientes?sort=ordenEstado,asc debe ordenar ACTIVO, MOROSO, INACTIVO (no alfabético)")
     void listarClientes_ordenadoPorOrdenEstado_deberiaSeguirElOrdenDelMostrador() throws Exception {
         clienteRepository.save(

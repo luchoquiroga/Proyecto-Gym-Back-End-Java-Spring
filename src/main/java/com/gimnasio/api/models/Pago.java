@@ -49,10 +49,9 @@ public class Pago {
      * y porque al eliminar un usuario de staff la FK lo pone en NULL en vez de borrar
      * el pago.
      *
-     * @JsonIgnore porque hoy los controllers serializan la entidad directamente y
-     * GET /pagos/{id} lo puede leer el propio CLIENTE dueño del pago: no hay motivo
-     * para contarle a un socio qué empleado le cobró. Cuando la Fase 3 del replanteo
-     * introduzca DTOs de response, este dato se expone en el de ADMIN.
+     * @JsonIgnore como defensa en profundidad: los controllers exponen PagoResponse y desde
+     * la Fase 7 toda lectura de pagos es exclusiva de ADMIN, pero nunca debe serializarse la
+     * entidad Usuario asociada por accidente.
      */
     @JsonIgnore
     @ManyToOne

@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.UUID;
 
@@ -28,10 +29,10 @@ public class JwtService {
     private final long accessExpiracionMs;
     private final long refreshExpiracionMs;
 
-    public JwtService(@Value("${jwt.secret}") String secretoBase64,
+    public JwtService(@Value("${jwt.secret}") String secreto,
                        @Value("${jwt.access-expiration-ms}") long accessExpiracionMs,
                        @Value("${jwt.refresh-expiration-ms}") long refreshExpiracionMs) {
-        this.clave = Keys.hmacShaKeyFor(secretoBase64.getBytes());
+        this.clave = Keys.hmacShaKeyFor(secreto.getBytes(StandardCharsets.UTF_8));
         this.accessExpiracionMs = accessExpiracionMs;
         this.refreshExpiracionMs = refreshExpiracionMs;
     }
@@ -125,7 +126,11 @@ public class JwtService {
         return validarYObtenerClaims(token).getId();
     }
 
+    public boolean esRefreshToken(Claims claims) {
+        return TIPO_REFRESH.equals(claims.get(CLAIM_TIPO, String.class));
+    }
+
     public boolean esRefreshToken(String token) {
-        return TIPO_REFRESH.equals(validarYObtenerClaims(token).get(CLAIM_TIPO, String.class));
+        return esRefreshToken(validarYObtenerClaims(token));
     }
 }

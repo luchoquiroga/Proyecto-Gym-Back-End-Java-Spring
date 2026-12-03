@@ -1,5 +1,6 @@
 package com.gimnasio.api.controllers;
 
+import com.gimnasio.api.config.OrdenamientoPermitido;
 import com.gimnasio.api.dto.AnulacionPagoRequest;
 import com.gimnasio.api.dto.PagoRequest;
 import com.gimnasio.api.dto.PagoResponse;
@@ -40,6 +41,7 @@ public class PagoController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate desde,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate hasta,
             @PageableDefault(size = 20) Pageable pageable) {
+        OrdenamientoPermitido.validar(pageable, OrdenamientoPermitido.PAGOS);
         return ResponseEntity.ok(
                 PaginaResponse.desde(pagoService.obtenerTodos(desde, hasta, pageable), PagoResponse::desde));
     }

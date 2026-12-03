@@ -1,5 +1,6 @@
 package com.gimnasio.api.controllers;
 
+import com.gimnasio.api.config.OrdenamientoPermitido;
 import com.gimnasio.api.dto.ClienteAltaResponse;
 import com.gimnasio.api.dto.ClienteLoginRequest;
 import com.gimnasio.api.dto.ClienteLoginResponse;
@@ -59,6 +60,7 @@ public class ClienteController {
     public ResponseEntity<PaginaResponse<ClienteResponse>> obtenerTodos(
             @RequestParam(required = false) EstadoCliente estado,
             @PageableDefault(size = 20) Pageable pageable) {
+        OrdenamientoPermitido.validar(pageable, OrdenamientoPermitido.CLIENTES);
         return ResponseEntity.ok(clienteService.obtenerTodosConVencimiento(estado, pageable));
     }
 
@@ -129,11 +131,11 @@ public class ClienteController {
         }
 
         try {
-            Cliente cliente = clienteRefreshTokenService.validar(refreshToken);
-            String nuevoRefreshToken = clienteRefreshTokenService.rotar(refreshToken, cliente);
+            ClienteRefreshTokenService.RotacionCliente rotacion = clienteRefreshTokenService.rotar(refreshToken);
+            Cliente cliente = rotacion.cliente();
             String nuevoAccessToken = jwtService.generarAccessTokenCliente(cliente);
 
-            agregarCookieRefresh(response, nuevoRefreshToken, maxAgeRefreshSegundos());
+            agregarCookieRefresh(response, rotacion.nuevoRefreshToken(), maxAgeRefreshSegundos());
 
             ClienteRefreshResponse cuerpo = new ClienteRefreshResponse(nuevoAccessToken, ClienteResponse.desde(cliente));
             return ResponseEntity.ok(cuerpo);

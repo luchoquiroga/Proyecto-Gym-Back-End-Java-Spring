@@ -24,9 +24,9 @@ public class Usuario {
     @Column(nullable = false, length = 100)
     private String nombre;
 
-    // WRITE_ONLY: mismo motivo que Cliente.contrasena — POST /usuarios y PUT
-    // /usuarios/cambiar-contrasena devuelven la entidad completa y filtrarían
-    // el hash BCrypt al ADMIN que hizo la llamada.
+    // WRITE_ONLY como defensa en profundidad: los controllers hoy devuelven UsuarioResponse,
+    // pero si algún endpoint llegara a serializar la entidad directamente nunca filtraría
+    // el hash BCrypt.
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     @Column(nullable = false)
     private String contrasena;

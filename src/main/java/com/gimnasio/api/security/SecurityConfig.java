@@ -98,9 +98,6 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/clientes", "/api/v1/clientes/buscar")
                                 .hasAnyRole("ADMIN", "GERENCIA")
                         // Solo ADMIN: GERENCIA opera socios y cobra, pero no ve datos monetarios;
-                        // el listado y la búsqueda de pagos quedan reservados a ADMIN (el propio
-                        // Cliente puede ver SUS pagos vía GET /{id} y /cliente/{clienteId}, que
-                        // resuelve el controller con un chequeo de ownership, no una regla acá)
                         // TODA lectura de pagos es de ADMIN, incluidos el detalle y los pagos de un
                         // socio puntual. Hasta la Fase 7 esos dos los resolvía un chequeo de
                         // ownership en el controller que dejaba pasar al CLIENTE dueño; se cerró

@@ -8,19 +8,26 @@ import com.gimnasio.api.models.enums.RolUsuario;
 import com.gimnasio.api.repositories.ClienteRepository;
 import com.gimnasio.api.repositories.PagoRepository;
 import com.gimnasio.api.repositories.PlanRepository;
+import com.gimnasio.api.repositories.RefreshTokenRepository;
 import com.gimnasio.api.repositories.UsuarioRepository;
+import com.gimnasio.api.security.RefreshTokenService;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -34,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
  * Dos operaciones sobre los mismos datos en transacciones simultáneas, contra la base real.
@@ -49,13 +57,23 @@ import static org.junit.jupiter.api.Assertions.fail;
  * vez cada tanto.
  */
 @SpringBootTest
+@AutoConfigureMockMvc
 class ConcurrenciaIntegrationTest {
+
+    @Autowired
+    private MockMvc mockMvc;
 
     @Autowired
     private PagoService pagoService;
 
     @Autowired
     private UsuarioService usuarioService;
+
+    @Autowired
+    private RefreshTokenService refreshTokenService;
+
+    @Autowired
+    private RefreshTokenRepository refreshTokenRepository;
 
     @Autowired
     private ClienteRepository clienteRepository;
@@ -163,6 +181,86 @@ class ConcurrenciaIntegrationTest {
             esperarQueTermine(primera);
             fijarActivo(otrosAdmins, true);
             usuarioRepository.deleteAllById(List.of(ana.getId(), beto.getId()));
+        }
+    }
+
+    @Test
+    @DisplayName("Dos refresh simultáneos con la misma cookie: uno rota con 200 y el otro recibe 401")
+    void refresh_dosVecesEnSimultaneo_soloUnoRotaYElOtroRecibe401() throws Exception {
+        Usuario usuario = usuarioRepository.save(
+                new Usuario(null, "test-concurrencia-refresh-" + UUID.randomUUID(), "sin-uso", RolUsuario.GERENCIA));
+        CountDownLatch listos = new CountDownLatch(2);
+        CountDownLatch largar = new CountDownLatch(1);
+        Future<Integer> primero = null;
+        Future<Integer> segundo = null;
+        try {
+            String tokenInicial = refreshTokenService.crear(usuario);
+            Cookie cookie = new Cookie("refreshToken", tokenInicial);
+
+            Callable<Integer> pedidoRefresh = () -> {
+                listos.countDown();
+                esperar(largar);
+                return mockMvc.perform(post("/api/v1/usuarios/refresh").cookie(cookie))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus();
+            };
+
+            primero = hilos.submit(pedidoRefresh);
+            segundo = hilos.submit(pedidoRefresh);
+            assertTrue(listos.await(10, TimeUnit.SECONDS), "Los dos hilos no llegaron a prepararse");
+            largar.countDown();
+
+            List<Integer> estados = List.of(
+                    primero.get(10, TimeUnit.SECONDS),
+                    segundo.get(10, TimeUnit.SECONDS)
+            );
+            assertEquals(List.of(200, 401), estados.stream().sorted().toList());
+            assertEquals(1, refreshTokenRepository.findByUsuarioIdAndRevocadoFalse(usuario.getId()).size());
+        } finally {
+            largar.countDown();
+            esperarQueTermine(primero);
+            esperarQueTermine(segundo);
+            jdbcTemplate.update("DELETE FROM refresh_tokens WHERE usuario_id = ?", usuario.getId());
+            usuarioRepository.deleteById(usuario.getId());
+        }
+    }
+
+    @Test
+    @DisplayName("Un refresh en vuelo durante un reset de contraseña: el token que emite no sobrevive al corte")
+    void refresh_simultaneoConResetDeContrasena_elTokenNuevoQuedaRevocado() throws Exception {
+        Integer adminId = usuarioRepository.findByNombre("admin").orElseThrow().getId();
+        Usuario usuario = usuarioRepository.save(
+                new Usuario(null, "test-concurrencia-corte-" + UUID.randomUUID(), "sin-uso", RolUsuario.GERENCIA));
+        CountDownLatch soltarRefresh = new CountDownLatch(1);
+        Future<?> refresh = null;
+        try {
+            String tokenInicial = refreshTokenService.crear(usuario);
+
+            // El refresh rota (inserta el token nuevo) y deja su transacción abierta. Sin el lock
+            // sobre la cuenta, el reset no lo esperaba: listaba los tokens vivos sin ver el nuevo
+            // (todavía sin confirmar) y ese token quedaba vigente después del corte.
+            CountDownLatch refreshRoto = new CountDownLatch(1);
+            refresh = hilos.submit(() -> transaccion.executeWithoutResult(estado -> {
+                refreshTokenService.rotar(tokenInicial);
+                refreshRoto.countDown();
+                esperar(soltarRefresh);
+            }));
+            assertTrue(refreshRoto.await(10, TimeUnit.SECONDS), "El refresh no llegó a rotar");
+
+            Future<Usuario> reset = hilos.submit(
+                    () -> usuarioService.resetearContrasena(usuario.getId(), "claveNueva2026", adminId));
+            esperarBloqueadaOTerminada(reset);
+            soltarRefresh.countDown();
+            refresh.get(10, TimeUnit.SECONDS);
+            reset.get(10, TimeUnit.SECONDS);
+
+            assertEquals(0, refreshTokenRepository.findByUsuarioIdAndRevocadoFalse(usuario.getId()).size());
+        } finally {
+            soltarRefresh.countDown();
+            esperarQueTermine(refresh);
+            jdbcTemplate.update("DELETE FROM refresh_tokens WHERE usuario_id = ?", usuario.getId());
+            usuarioRepository.deleteById(usuario.getId());
         }
     }
 

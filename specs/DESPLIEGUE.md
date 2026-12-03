@@ -246,15 +246,16 @@ preguntarle la fecha a la JVM, y desde las 21:00 de Argentina eso ya es el día 
 escritorio no es un browser y no aplica CORS; la web sí, y si el origen no está
 en la lista el login falla de una forma poco obvia (el request ni sale).
 
-**Refresh tokens: dos pendientes conocidos, decididos el 2026-09-25.**
-Ninguno se hace por ahora, a propósito:
+**Refresh tokens: un pendiente conocido, decidido el 2026-09-25.** No se hace por
+ahora, a propósito:
 - *No se detecta el reuso de un refresh token ya rotado.* Cerrar todas las sesiones de la
   cuenta cuando llega uno revocado tiene un falso positivo concreto: dos pestañas que
   refrescan casi a la vez (el front serializa el refresh dentro de una pestaña, no entre
   pestañas), y la segunda desloguearía al usuario de todo.
-- *Las tablas `refresh_tokens` y `cliente_refresh_tokens` no se limpian.* Crecen unas pocas
-  filas por login; con el volumen del gimnasio no molesta. Limpiarlas es un `DELETE` de datos
-  y necesita autorización explícita antes de programarse.
+
+Las tablas `refresh_tokens` y `cliente_refresh_tokens` sí se limpian solas:
+`LimpiezaRefreshTokensService` + `LimpiezaRefreshTokensScheduler` borran a diario a las
+03:00 AR los tokens vencidos hace más de 7 días (V9).
 
 ---
 
@@ -355,8 +356,7 @@ los 2000 minutos del mes.
 1. En GitHub → Settings → Secrets and variables → Actions, cargá dos secrets:
    - `SUPABASE_DB_URL`: la URI del **Session pooler** con el usuario dueño
      (`postgresql://postgres.<ref>:<clave>@aws-0-<región>.pooler.supabase.com:5432/postgres`).
-     No sirve la URL JDBC ni el usuario `gimnasio_runtime`: las tablas tienen RLS
-     (V8) y ese usuario no ve todas las filas.
+     No sirve la URL JDBC ni el usuario `gimnasio_runtime`: aunque tiene `BYPASSRLS` desde V10, `pg_dump --schema=public` incluye `flyway_schema_history` y `gimnasio_runtime` no tiene permiso `SELECT` sobre esa tabla.
    - `BACKUP_PASSPHRASE`: generala con `openssl rand -base64 32` y **guardala también
      en un gestor de contraseñas**. Si se pierde, los backups no se pueden abrir.
 2. El cron de GitHub corre **solo en la rama por defecto** (`master`): el backup arranca

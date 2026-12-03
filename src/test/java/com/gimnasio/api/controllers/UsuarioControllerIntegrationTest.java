@@ -493,4 +493,13 @@ class UsuarioControllerIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.mensaje").value("No se puede ordenar por 'noExiste'"));
     }
+
+    @Test
+    @DisplayName("Ordenar las cuentas por contrasena devuelve 400")
+    void listarUsuarios_conSortPorContrasena_deberiaDevolver400() throws Exception {
+        mockMvc.perform(get("/api/v1/usuarios").param("sort", "contrasena,asc")
+                        .header("Authorization", "Bearer " + tokenDeAdmin()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensaje").value("No se puede ordenar por 'contrasena'"));
+    }
 }
